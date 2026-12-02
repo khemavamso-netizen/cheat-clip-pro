@@ -13,7 +13,7 @@
 
   color-scheme: dark;
   color: #f5f5f7;
-  background-color: #060608;
+  background-color: #0b0b12;
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -21,26 +21,27 @@
   -moz-osx-font-smoothing: grayscale;
 
   /* --- SURFACES (Deep Pitch Black & Dark Charcoal) --- */
-  --bg-main: #060608;          /* Deepest solid pitch black */
-  --bg-surface: #0a0a0f;       /* Solid charcoal terminal card surface */
-  --bg-surface-elevated: #0c0b14; /* Elevated card surface */
-  --bg-surface-hover: #121118; /* Interactive hover card surface */
-  --bg-input: #08080c;         /* Input field background */
+  --bg-main: #0b0b12;          /* Deepest solid pitch black */
+  --bg-surface: #12121c;       /* Solid charcoal terminal card surface */
+  --bg-surface-elevated: #171726; /* Elevated card surface */
+  --bg-surface-hover: #1d1d2e; /* Interactive hover card surface */
+  --bg-input: #0f0f18;         /* Input field background */
 
   /* --- BORDERS & ACCENTS --- */
-  --border-color: #201e2c;     /* Subtle precision cyber border */
-  --border-muted: #181524;     /* Muted secondary border */
-  --border-active: #2e2942;    /* Active card border */
-  --border-glow: rgba(255, 0, 255, 0.4);
-  --border-color-glow: rgba(255, 0, 255, 0.5);
+  --border-color: #26263a;     /* Subtle precision cyber border */
+  --border-muted: #1e1e2e;     /* Muted secondary border */
+  --border-active: #3a3a55;    /* Active card border */
+  --border-glow: rgba(var(--primary-rgb), 0.4);
+  --border-color-glow: rgba(var(--primary-rgb), 0.5);
 
   /* --- PRIMARY & BRAND NEONS --- */
-  --primary: #ff00ff;          /* True Pure Neon Magenta */
-  --primary-hover: #ff33ff;    /* Bright Magenta highlight */
-  --primary-glow: rgba(255, 0, 255, 0.5);
+  --primary: #a855f7;
+  --primary-rgb: 168, 85, 247;          /* True Pure Neon Magenta */
+  --primary-hover: #c084fc;    /* Bright Magenta highlight */
+  --primary-glow: rgba(var(--primary-rgb), 0.5);
 
-  --secondary: #e000e0;        /* Deep saturated magenta */
-  --secondary-glow: rgba(224, 0, 224, 0.4);
+  --secondary: #8b5cf6;        /* Deep saturated magenta */
+  --secondary-glow: rgba(139, 92, 246, 0.4);
 
   /* --- SATURATED NEON TIERS & STATUSES --- */
   --neon-cyan: #00f0ff;        /* Electric Cyan (Timestamps / Med-tier) */
@@ -65,8 +66,8 @@
 
   /* --- TEXT CONTRAST TOKENS --- */
   --text-primary: #f8fafc;     /* High contrast white */
-  --text-secondary: #94a3b8;   /* Readable muted text */
-  --text-muted: #64748b;       /* Dim labels & hints */
+  --text-secondary: #a5b0c2;   /* Readable muted text */
+  --text-muted: #7c879b;       /* Dim labels & hints */
   --text-disabled: #475569;    /* Disabled text */
 
   /* --- STATUS & ALERTS --- */
@@ -85,6 +86,7 @@
 
   /* --- RADIUS TOKENS (Brutalist Sharp Default) --- */
   --radius-sharp: 0px;
+  --radius: 10px;
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 12px;

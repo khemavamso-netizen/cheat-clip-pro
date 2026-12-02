@@ -121,9 +121,9 @@ export class ErrorBoundary extends Component<Props, State> {
                 type="button"
                 onClick={this.handleReset}
                 style={{
-                  background: 'rgba(255, 0, 255, 0.15)',
-                  border: '1px solid #ff00ff',
-                  color: '#ff00ff',
+                  background: 'rgba(var(--primary-rgb), 0.15)',
+                  border: '1px solid var(--primary)',
+                  color: 'var(--primary)',
                   padding: '0.65rem 1.4rem',
                   cursor: 'pointer',
                   fontWeight: 700,
@@ -132,7 +132,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   alignItems: 'center',
                   gap: '0.5rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: '0 0 10px rgba(255, 0, 255, 0.3)',
+                  boxShadow: '0 0 10px rgba(var(--primary-rgb), 0.3)',
                 }}
               >
                 <RefreshCw size={14} /> Pulihkan Tampilan

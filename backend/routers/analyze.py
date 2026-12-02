@@ -7,7 +7,7 @@ import time
 from typing import List, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Header
+from fastapi import APIRouter, HTTPException, Header, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from google import genai
 from google.genai import types
@@ -24,6 +24,7 @@ from backend.config import (
 from backend.schemas.analyze import (
     AnalyzeRequest,
     AnalyzeResponse,
+    CliToolTestRequest,
     CustomModelTestRequest,
     HeatmapPoint,
     TranscriptLine,
@@ -46,6 +47,15 @@ from backend.services.openai_compatible_service import (
     test_custom_model,
 )
 from backend.security import mask_sensitive_text
+from backend.services.llm_providers_service import (
+    CLI_TOOLS,
+    NINEROUTER_DEFAULT_BASE_URL,
+    analyze_with_cli,
+    detect_cli_tools,
+    detect_ninerouter_key,
+    ninerouter_status,
+    test_cli_tool,
+)
 from backend.services.gdrive_service import (
     download_google_drive_video,
     is_google_drive_url,
@@ -385,9 +395,13 @@ async def test_custom_model_endpoint(request: CustomModelTestRequest):
             content={"status": "error", "message": "Model name is required."},
         )
 
+    api_key = (request.api_key or "").strip()
+    if not api_key and base_url.rstrip("/") == NINEROUTER_DEFAULT_BASE_URL.rstrip("/"):
+        api_key = detect_ninerouter_key(base_url)
+
     started_at = time.perf_counter()
     try:
-        await test_custom_model(request.api_key or "", base_url, model_name)
+        await test_custom_model(api_key, base_url, model_name)
     except ValueError as exc:
         return JSONResponse(
             status_code=400,
@@ -409,12 +423,75 @@ async def test_custom_model_endpoint(request: CustomModelTestRequest):
     return {"status": "ok", "message": "Model active", "latency_ms": latency_ms}
 
 
+def _is_loopback_client(http_request: Optional[Request]) -> bool:
+    if os.environ.get("CHEATCLIP_ALLOW_REMOTE_CLI", "").strip() == "1":
+        return True
+    host = (http_request.client.host if http_request and http_request.client else "") or ""
+    return host in ("127.0.0.1", "::1", "localhost") or host.startswith("::ffff:127.")
+
+
+@router.get("/api/providers/ninerouter")
+async def ninerouter_status_endpoint(
+    http_request: Request,
+    base_url: str = "",
+    x_custom_api_key: Optional[str] = Header(None, alias="X-Custom-API-Key"),
+):
+    """Reports whether 9router is reachable, its models grouped by OAuth provider,
+    and whether a local API key was auto-detected (the key itself is never returned)."""
+    status = await ninerouter_status(base_url, (x_custom_api_key or "").strip())
+    if not _is_loopback_client(http_request):
+        status["connections"] = []
+    return status
+
+
+@router.get("/api/providers/cli")
+def cli_tools_endpoint(http_request: Request):
+    """Lists the agent CLIs (claude / codex / gemini) installed on this machine."""
+    return {
+        "allowed": _is_loopback_client(http_request),
+        "tools": detect_cli_tools(),
+    }
+
+
+@router.post("/api/providers/cli/test")
+async def cli_tool_test_endpoint(body: CliToolTestRequest, http_request: Request):
+    if not _is_loopback_client(http_request):
+        return JSONResponse(status_code=403, content={
+            "status": "error",
+            "message": "CLI mode only works from this computer (localhost). Set CHEATCLIP_ALLOW_REMOTE_CLI=1 to allow LAN access.",
+        })
+    tool = (body.tool or "").strip().lower()
+    if tool not in CLI_TOOLS:
+        return JSONResponse(status_code=400, content={"status": "error", "message": f"Unknown CLI tool '{tool}'."})
+    try:
+        return await test_cli_tool(tool, body.model or "")
+    except (ValueError, RuntimeError) as exc:
+        return {"status": "error", "message": "CLI test failed", "detail": mask_sensitive_text(str(exc))}
+
+
 @router.post("/api/analyze")
-async def analyze_video(request: AnalyzeRequest):
+async def analyze_video(request: AnalyzeRequest, http_request: Request):
     """Stream real-time progress via Server-Sent Events, then deliver the final result."""
 
     async def stream():
         api_provider = (request.api_provider or "gemini").lower().strip()
+        cli_tool = (request.cli_tool or "claude").lower().strip()
+        cli_model = (request.cli_model or "").strip()
+        # 9router is an OpenAI-compatible gateway; reuse that pipeline with local defaults.
+        if api_provider == "ninerouter":
+            nr_base = (request.custom_base_url or NINEROUTER_DEFAULT_BASE_URL).strip()
+            request.custom_base_url = nr_base
+            if not (request.custom_api_key or "").strip():
+                request.custom_api_key = detect_ninerouter_key(nr_base)
+            if not (request.custom_model or "").strip():
+                yield _sse({"error": "Pilih model 9router terlebih dahulu (mis. cc/claude-sonnet-5-5 atau ag/...).", "status": 400})
+                return
+            provider_label = "9router"
+            api_provider = "openai_compatible"
+        elif api_provider == "cli":
+            provider_label = f"{CLI_TOOLS.get(cli_tool, {}).get('label', cli_tool)} CLI"
+        else:
+            provider_label = "OpenAI-compatible"
         gemini_key = (request.api_key or os.environ.get("GEMINI_API_KEY") or '').strip()
         openrouter_key = (request.openrouter_key or request.api_key or os.environ.get("OPENROUTER_API_KEY") or '').strip()
         custom_base_url = (request.custom_base_url or os.environ.get("CUSTOM_OPENAI_BASE_URL") or "http://localhost:5000/v1").strip()
@@ -425,6 +502,13 @@ async def analyze_video(request: AnalyzeRequest):
         if api_provider == "openrouter":
             if not openrouter_key:
                 yield _sse({"error": "OpenRouter API Key is required. Please enter it in AI Engine Settings.", "status": 400})
+                return
+        elif api_provider == "cli":
+            if cli_tool not in CLI_TOOLS:
+                yield _sse({"error": f"Unknown CLI tool '{cli_tool}'. Use claude, codex or gemini.", "status": 400})
+                return
+            if not _is_loopback_client(http_request):
+                yield _sse({"error": "CLI mode only works when the app is opened from this computer (localhost).", "status": 403})
                 return
         elif api_provider == "openai_compatible":
             parsed_base = urlparse(custom_base_url)
@@ -1611,8 +1695,14 @@ async def analyze_video(request: AnalyzeRequest):
             f"Return clips sorted by virality_score desc."
         )
 
+        if api_provider == "cli":
+            requested_model = f"{cli_tool}:{cli_model or 'default'}"
+            custom_model = requested_model
+            custom_base_url = f"{cli_tool} CLI"
         if api_provider == "openai_compatible":
             requested_model = custom_model
+        elif api_provider == "cli":
+            pass
         elif api_provider == "openrouter":
             requested_model = (request.openrouter_model or request.model or 'google/gemini-2.5-flash').strip()
         else:
@@ -1743,9 +1833,9 @@ async def analyze_video(request: AnalyzeRequest):
                     "status": 500
                 })
                 return
-        elif api_provider == "openai_compatible":
-            MAX_RETRIES = 2
-            MODEL_TIMEOUT_SEC = 120.0
+        elif api_provider in ("openai_compatible", "cli"):
+            MAX_RETRIES = 1 if api_provider == "cli" else 2
+            MODEL_TIMEOUT_SEC = 300.0 if api_provider == "cli" else 180.0
 
             for attempt in range(MAX_RETRIES):
                 if attempt > 0:
@@ -1771,13 +1861,18 @@ async def analyze_video(request: AnalyzeRequest):
                     "message": f"Calling OpenAI-compatible model {custom_model}..."
                 })
 
-                task = asyncio.create_task(analyze_with_openai_compatible(
-                    api_key=custom_api_key,
-                    base_url=custom_base_url,
-                    model_name=custom_model,
-                    prompt=prompt,
-                    timeout=MODEL_TIMEOUT_SEC
-                ))
+                if api_provider == "cli":
+                    task = asyncio.create_task(analyze_with_cli(
+                        cli_tool, cli_model, prompt, timeout=MODEL_TIMEOUT_SEC
+                    ))
+                else:
+                    task = asyncio.create_task(analyze_with_openai_compatible(
+                        api_key=custom_api_key,
+                        base_url=custom_base_url,
+                        model_name=custom_model,
+                        prompt=prompt,
+                        timeout=MODEL_TIMEOUT_SEC
+                    ))
 
                 call_start = asyncio.get_event_loop().time()
                 timed_out = False
@@ -1826,9 +1921,9 @@ async def analyze_video(request: AnalyzeRequest):
                         break
 
             if analysis_data is None:
-                err_report = str(encountered_quota_error or last_error or "OpenAI-compatible endpoint analysis failed.")
+                err_report = str(encountered_quota_error or last_error or f"{provider_label} analysis failed.")
                 yield _sse({
-                    "error": f"OpenAI-Compatible Endpoint Error: {err_report}",
+                    "error": f"{provider_label} Error: {err_report}",
                     "status": 500
                 })
                 return

@@ -44,7 +44,7 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
             padding: '0.45rem 0.85rem',
             background: 'rgba(16, 185, 129, 0.12)',
             border: '1.5px solid #10b981',
-            borderRadius: 0,
+            borderRadius: 'var(--radius)',
             color: '#34d399',
             fontSize: '0.74rem',
             fontWeight: 700,

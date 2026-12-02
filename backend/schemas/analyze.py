@@ -32,12 +32,14 @@ class AnalyzeRequest(BaseModel):
     url: str = Field(..., description="YouTube video URL")
     duration: str = Field("30s", description="Target clip duration: '15s', '30s', '60s', or 'auto'")
     api_key: Optional[str] = Field(None, description="Optional custom Gemini or fallback API key provided by the user")
-    api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', or 'openai_compatible'")
+    api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', 'openai_compatible', 'ninerouter' (local 9router gateway) or 'cli' (installed agent CLI)")
     openrouter_key: Optional[str] = Field(None, description="Optional OpenRouter API key provided by the user")
     openrouter_model: Optional[str] = Field(None, description="Preferred OpenRouter model name (e.g. 'google/gemini-2.5-flash')")
     custom_base_url: Optional[str] = Field(None, description="Base URL for an OpenAI-compatible endpoint (e.g. 'http://localhost:5000/v1')")
     custom_api_key: Optional[str] = Field(None, description="Optional API key for the OpenAI-compatible endpoint")
     custom_model: Optional[str] = Field(None, description="Model name for the OpenAI-compatible endpoint (e.g. 'gpt-4o-mini')")
+    cli_tool: Optional[str] = Field(None, description="Agent CLI for api_provider='cli': 'claude', 'codex' or 'gemini'")
+    cli_model: Optional[str] = Field(None, description="Optional model override passed to the agent CLI")
     model: Optional[str] = Field("gemini-2.0-flash", description="Preferred model name")
     custom_prompt: Optional[str] = Field(None, description="Optional custom focus prompt for clips search")
     range_start: Optional[float] = Field(None, description="Search range start in seconds")
@@ -53,6 +55,10 @@ class CustomModelTestRequest(BaseModel):
     base_url: str = Field(..., description="Base URL of the OpenAI-compatible endpoint (e.g. 'http://localhost:5000/v1')")
     model: str = Field(..., description="Model ID to ping (e.g. 'gpt-4o-mini')")
     api_key: Optional[str] = Field(None, description="Optional API key for the OpenAI-compatible endpoint")
+
+class CliToolTestRequest(BaseModel):
+    tool: str = Field(..., description="'claude', 'codex' or 'gemini'")
+    model: Optional[str] = Field(None, description="Optional model override")
 
 class HeatmapPoint(BaseModel):
     start_time: float

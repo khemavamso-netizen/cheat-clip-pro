@@ -156,7 +156,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
         padding: '0.55rem 0.75rem',
         background: 'rgba(255, 30, 39, 0.12)',
         border: '1px solid #ff1e27',
-        borderRadius: 0,
+        borderRadius: 'var(--radius)',
         fontSize: '0.72rem',
         color: '#fca5a5',
         display: 'flex',
@@ -183,7 +183,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
               style={{
                 background: 'linear-gradient(135deg, #f59e0b, #d97706)',
                 border: '1px solid rgba(245, 158, 11, 0.6)',
-                borderRadius: 0,
+                borderRadius: 'var(--radius)',
                 color: '#ffffff',
                 fontSize: '0.65rem',
                 padding: '2px 8px',
@@ -207,7 +207,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
             style={{
               background: copied ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.08)',
               border: `1px solid ${copied ? 'rgba(16, 185, 129, 0.4)' : 'rgba(255, 255, 255, 0.15)'}`,
-              borderRadius: 0,
+              borderRadius: 'var(--radius)',
               color: copied ? '#34d399' : '#e2e8f0',
               fontSize: '0.65rem',
               padding: '2px 7px',
@@ -2024,7 +2024,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
           <div>
             <div className="studio-title-badge-row">
               <h2 className="studio-main-heading" style={{ fontSize: '1.4rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}>
-                <span style={{ color: '#ff00ff' }}>&gt;_</span> {t.studio.heading}
+                <span style={{ color: 'var(--primary)' }}>&gt;_</span> {t.studio.heading}
               </h2>
             </div>
             <p className="studio-subtext">
@@ -2044,12 +2044,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 fontSize: '0.78rem',
                 fontWeight: 700,
                 fontFamily: 'var(--font-mono)',
-                background: 'rgba(255, 0, 255, 0.12)',
-                border: '1px solid #ff00ff',
-                color: '#ff00ff',
-                boxShadow: '0 0 10px rgba(255, 0, 255, 0.25)',
+                background: 'rgba(var(--primary-rgb), 0.12)',
+                border: '1px solid var(--primary)',
+                color: 'var(--primary)',
+                boxShadow: '0 0 10px rgba(var(--primary-rgb), 0.25)',
                 cursor: 'pointer',
-                borderRadius: 0,
+                borderRadius: 'var(--radius)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '0.4rem'
@@ -2068,7 +2068,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               alignItems: 'center',
               gap: '0.4rem',
               padding: '0.45rem 0.85rem',
-              borderRadius: 0,
+              borderRadius: 'var(--radius)',
               fontSize: '0.78rem',
               fontWeight: 700,
               fontFamily: 'var(--font-mono)',
@@ -5144,15 +5144,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     style={{
                       width: '30px',
                       height: '30px',
-                      background: isMuted ? 'rgba(255, 0, 255, 0.15)' : '#060608',
-                      border: isMuted ? '1px solid #ff00ff' : '1px solid #201e2c',
-                      color: isMuted ? '#ff00ff' : '#ffffff',
-                      boxShadow: isMuted ? '0 0 8px rgba(255, 0, 255, 0.35)' : 'none',
+                      background: isMuted ? 'rgba(var(--primary-rgb), 0.15)' : 'var(--bg-main)',
+                      border: isMuted ? '1px solid var(--primary)' : '1px solid var(--border-color)',
+                      color: isMuted ? 'var(--primary)' : '#ffffff',
+                      boxShadow: isMuted ? '0 0 8px rgba(var(--primary-rgb), 0.35)' : 'none',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       cursor: 'pointer',
-                      borderRadius: 0,
+                      borderRadius: 'var(--radius)',
                     }}
                   >
                     {isMuted ? (
@@ -5185,15 +5185,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     style={{
                       width: '30px',
                       height: '30px',
-                      background: isLooping ? 'rgba(255, 0, 255, 0.2)' : '#060608',
-                      border: isLooping ? '1px solid #ff00ff' : '1px solid #201e2c',
-                      color: isLooping ? '#ff00ff' : 'var(--text-muted)',
-                      boxShadow: isLooping ? '0 0 8px rgba(255, 0, 255, 0.45)' : 'none',
+                      background: isLooping ? 'rgba(var(--primary-rgb), 0.2)' : 'var(--bg-main)',
+                      border: isLooping ? '1px solid var(--primary)' : '1px solid var(--border-color)',
+                      color: isLooping ? 'var(--primary)' : 'var(--text-muted)',
+                      boxShadow: isLooping ? '0 0 8px rgba(var(--primary-rgb), 0.45)' : 'none',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      borderRadius: 0,
+                      borderRadius: 'var(--radius)',
                     }}
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -5216,7 +5216,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   color: '#00e5ff',
                   boxShadow: '0 0 8px rgba(0, 229, 255, 0.35)',
                   fontWeight: 700,
-                  borderRadius: 0
+                  borderRadius: 'var(--radius)'
                 }}>
                   {aspectRatio === '16:9' || aspectRatio === '16:9_landscape' || aspectRatio === '4:3' ? '1920×1080' : aspectRatio === '1:1' ? '1080×1080' : '1080×1920'}
                 </span>
@@ -5812,7 +5812,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               padding: '0.55rem 0.75rem',
               background: 'rgba(255, 30, 39, 0.12)',
               border: '1px solid #ff1e27',
-              borderRadius: 0,
+              borderRadius: 'var(--radius)',
               color: '#fca5a5',
               fontSize: '0.74rem',
               display: 'flex',
@@ -5837,7 +5837,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     fontWeight: 700,
                     fontSize: '0.7rem',
                     padding: '3px 9px',
-                    borderRadius: 0,
+                    borderRadius: 'var(--radius)',
                     cursor: 'pointer',
                     boxShadow: '0 0 8px rgba(245, 158, 11, 0.35)',
                     flexShrink: 0,
@@ -5985,7 +5985,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 color: '#f87171',
                                 background: 'rgba(239, 68, 68, 0.15)',
                                 padding: '2px 8px',
-                                borderRadius: 0,
+                                borderRadius: 'var(--radius)',
                                 border: '1px solid #ef4444',
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -6001,7 +6001,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 style={{
                                   background: 'rgba(245, 158, 11, 0.18)',
                                   border: '1px solid rgba(245, 158, 11, 0.5)',
-                                  borderRadius: 0,
+                                  borderRadius: 'var(--radius)',
                                   color: '#fbbf24',
                                   fontSize: '0.68rem',
                                   fontWeight: 700,
@@ -6029,7 +6029,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 color: '#ff1e27',
                                 background: 'rgba(255, 30, 39, 0.15)',
                                 padding: '2px 8px',
-                                borderRadius: 0,
+                                borderRadius: 'var(--radius)',
                                 border: '1px solid #ff1e27',
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -6045,7 +6045,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 style={{
                                   background: 'rgba(245, 158, 11, 0.18)',
                                   border: '1px solid rgba(245, 158, 11, 0.5)',
-                                  borderRadius: 0,
+                                  borderRadius: 'var(--radius)',
                                   color: '#fbbf24',
                                   fontSize: '0.68rem',
                                   fontWeight: 700,

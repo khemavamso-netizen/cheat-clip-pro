@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { type AiProvider, extraProviderModelLabel, extraProviderPayload, getExtraProviderSettings } from '../services/providerSettings';
 import type { AnalyzeResponse, ViralClip } from '../types';
 import { isGoogleDriveUrl, extractVideoId } from '../utils/urlUtils';
 import { getStoredCookies } from '../utils/cookieUtils';
@@ -24,7 +25,7 @@ interface UseVideoAnalysisOptions {
   setUploadedVideoInfo: (info: any) => void;
   setIsUploadingVideo: (isUploading: boolean) => void;
   apiKey: string;
-  apiProvider: 'gemini' | 'openrouter' | 'openai_compatible';
+  apiProvider: AiProvider;
   openRouterKey: string;
   openRouterModel: string;
   selectedModel: string;
@@ -189,6 +190,13 @@ export function useVideoAnalysis({
         setError('OpenRouter API Key is required. Please paste your key in AI Engine Settings.');
         return;
       }
+    } else if (apiProvider === 'ninerouter') {
+      if (!getExtraProviderSettings().ninerouterModel.trim()) {
+        setError('Pilih model 9router dulu di panel Mesin AI.');
+        return;
+      }
+    } else if (apiProvider === 'cli') {
+      // Availability is checked server-side; nothing to validate here.
     } else {
       if (!/^https?:\/\/\S+$/i.test(customBaseUrl.trim())) {
         setError(t.errors.customBaseUrlRequired);
@@ -237,11 +245,11 @@ export function useVideoAnalysis({
 
     // Provider-aware model identity is used for both cache lookups and cache writes
     // so Gemini, OpenRouter and custom OpenAI-compatible runs never collide.
-    const effectiveModel = apiProvider === 'openrouter'
+    const effectiveModel = extraProviderModelLabel(apiProvider) ?? (apiProvider === 'openrouter'
       ? openRouterModel
       : apiProvider === 'openai_compatible'
         ? customModel
-        : selectedModel;
+        : selectedModel);
     const endpointSuffix = apiProvider === 'openai_compatible' && customBaseUrl.trim()
       ? `_endpoint_${hashString(customBaseUrl.trim().toLowerCase())}`
       : '';
@@ -437,6 +445,7 @@ export function useVideoAnalysis({
           custom_base_url: apiProvider === 'openai_compatible' ? customBaseUrl.trim() : undefined,
           custom_api_key: apiProvider === 'openai_compatible' ? (customApiKey.trim() || undefined) : undefined,
           custom_model: apiProvider === 'openai_compatible' ? customModel.trim() : undefined,
+          ...extraProviderPayload(apiProvider),
           custom_prompt: customPrompt.trim() || undefined,
           range_start: rangeStartSecs,
           range_end: rangeEndSecs,

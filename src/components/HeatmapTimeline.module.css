@@ -105,5 +105,5 @@
   width: 8px;
   height: 8px;
   border: 1px dashed var(--secondary);
-  background: rgba(255, 0, 255, 0.12);
+  background: rgba(var(--primary-rgb), 0.12);
 }

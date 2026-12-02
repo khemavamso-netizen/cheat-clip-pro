@@ -40,12 +40,12 @@ export const AppFooter: React.FC = () => {
             textDecoration: 'underline',
             textUnderlineOffset: '4px',
             textDecorationThickness: '1.5px',
-            textDecorationColor: '#ff00ff',
+            textDecorationColor: 'var(--primary)',
             transition: 'all 0.2s ease',
           }}
           onMouseEnter={(e) => {
-            e.currentTarget.style.color = '#ff00ff';
-            e.currentTarget.style.textShadow = '0 0 10px rgba(255, 0, 255, 0.6)';
+            e.currentTarget.style.color = 'var(--primary)';
+            e.currentTarget.style.textShadow = '0 0 10px rgba(var(--primary-rgb), 0.6)';
           }}
           onMouseLeave={(e) => {
             e.currentTarget.style.color = '#f4f4f5';

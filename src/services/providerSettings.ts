@@ -1,0 +1,103 @@
+import { useSyncExternalStore } from 'react';
+
+/** All AI engines the analyzer can use. */
+export type AiProvider = 'gemini' | 'openrouter' | 'openai_compatible' | 'ninerouter' | 'cli';
+
+export const AI_PROVIDERS: AiProvider[] = ['ninerouter', 'cli', 'gemini', 'openrouter', 'openai_compatible'];
+
+export function isAiProvider(value: unknown): value is AiProvider {
+  return typeof value === 'string' && (AI_PROVIDERS as string[]).includes(value);
+}
+
+export type CliTool = 'claude' | 'codex' | 'gemini';
+
+export interface ExtraProviderSettings {
+  ninerouterBaseUrl: string;
+  ninerouterApiKey: string;
+  ninerouterModel: string;
+  cliTool: CliTool;
+  cliModel: string;
+}
+
+const STORAGE_KEY = 'cheat_clip_extra_providers';
+
+export const NINEROUTER_DEFAULT_URL = 'http://localhost:20128/v1';
+
+const DEFAULTS: ExtraProviderSettings = {
+  ninerouterBaseUrl: NINEROUTER_DEFAULT_URL,
+  ninerouterApiKey: '',
+  ninerouterModel: '',
+  cliTool: 'claude',
+  cliModel: '',
+};
+
+function load(): ExtraProviderSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return { ...DEFAULTS, ...JSON.parse(raw) };
+  } catch {
+    /* storage unavailable or corrupt: fall back to defaults */
+  }
+  return { ...DEFAULTS };
+}
+
+let state: ExtraProviderSettings = load();
+const listeners = new Set<() => void>();
+
+export function getExtraProviderSettings(): ExtraProviderSettings {
+  return state;
+}
+
+export function updateExtraProviderSettings(patch: Partial<ExtraProviderSettings>) {
+  state = { ...state, ...patch };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    /* ignore */
+  }
+  listeners.forEach((l) => l());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useExtraProviderSettings() {
+  return useSyncExternalStore(subscribe, getExtraProviderSettings, getExtraProviderSettings);
+}
+
+/** Request fields for the 9router / CLI providers (undefined for the others). */
+export function extraProviderPayload(provider: AiProvider) {
+  const s = state;
+  if (provider === 'ninerouter') {
+    return {
+      custom_base_url: s.ninerouterBaseUrl.trim() || NINEROUTER_DEFAULT_URL,
+      custom_api_key: s.ninerouterApiKey.trim() || undefined,
+      custom_model: s.ninerouterModel.trim(),
+    };
+  }
+  if (provider === 'cli') {
+    return { cli_tool: s.cliTool, cli_model: s.cliModel.trim() || undefined };
+  }
+  return {};
+}
+
+/** Model label used for cache keys and display. */
+export function extraProviderModelLabel(provider: AiProvider): string | null {
+  if (provider === 'ninerouter') return `9router:${state.ninerouterModel}`;
+  if (provider === 'cli') return `${state.cliTool}:${state.cliModel || 'default'}`;
+  return null;
+}
+
+const ENGINE_LABELS: Record<AiProvider, string> = {
+  ninerouter: '9router',
+  cli: 'CLI Lokal',
+  gemini: 'Gemini API',
+  openrouter: 'OpenRouter',
+  openai_compatible: 'Custom',
+};
+
+export function providerEngineLabel(p: AiProvider): string {
+  return ENGINE_LABELS[p] ?? p;
+}

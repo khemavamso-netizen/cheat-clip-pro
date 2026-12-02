@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { isAiProvider, type AiProvider } from '../services/providerSettings';
 
 export function useSourceForm() {
   const [url, setUrl] = useState('');
@@ -27,9 +28,9 @@ export function useSourceForm() {
     return '30s';
   });
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('cheat_clip_gemini_api_key') || '');
-  const [apiProvider, setApiProvider] = useState<'gemini' | 'openrouter' | 'openai_compatible'>(() => {
+  const [apiProvider, setApiProvider] = useState<AiProvider>(() => {
     const saved = localStorage.getItem('cheat_clip_api_provider');
-    return (saved === 'openrouter' || saved === 'gemini' || saved === 'openai_compatible') ? saved : 'gemini';
+    return isAiProvider(saved) ? saved : 'ninerouter';
   });
   const [openRouterKey, setOpenRouterKey] = useState<string>(() => localStorage.getItem('cheat_clip_openrouter_key') || '');
   const [customBaseUrl, setCustomBaseUrl] = useState<string>(() => localStorage.getItem('cheat_clip_custom_base_url') || 'http://localhost:5000/v1');

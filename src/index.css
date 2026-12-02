@@ -8,6 +8,7 @@
 
 /* Shared Semantic Component Classes */
 @import "./styles/components.css";
+@import "./styles/ai-engine.css";
 
 /* Tab 01 — Source Input & History */
 @import "./styles/tab-input.css";
