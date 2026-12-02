@@ -3,6 +3,15 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from backend.video_engine import FONTS_DIR, get_ffmpeg_safe_font_path
+from backend.video.multi_layouts import (
+    FACECAM_PRESETS,
+    LAYOUT_DEFAULT_POSITIONS,
+    MULTI_SPEAKER_PRESETS,
+    SCREEN_BUBBLE_PRESET,
+    build_multi_speaker_graph,
+    build_screen_bubble_graph,
+    normalize_aspect_for_preset,
+)
 
 
 def build_ffmpeg_filtergraph(
@@ -22,15 +31,25 @@ def build_ffmpeg_filtergraph(
     Canvas is always 1080x1920 (9:16).
     """
     filters = []
-    aspect_ratio = (aspect_ratio or "9:16").strip().lower()
+    aspect_ratio = normalize_aspect_for_preset(aspect_ratio, streamer_preset).strip().lower()
     # Guarantee video presentation timestamp strictly begins at 0.000 to eliminate initial subtitle offset / delay
     filters.append("[0:v]setpts=PTS-STARTPTS[v_pts]")
 
     face_cx = float(face_box.get("cx", face_center_ratio)) if face_box else face_center_ratio
-    face_cy = float(face_box.get("cy", 0.78 if streamer_preset in ["split_top_cam", "pip_corner"] else 0.35)) if face_box else 0.35
+    face_cy = float(face_box.get("cy", 0.78 if streamer_preset in FACECAM_PRESETS else 0.35)) if face_box else 0.35
 
     # 1. Base Layout & Scaling
-    if streamer_preset == "split_top_cam":
+    if streamer_preset in MULTI_SPEAKER_PRESETS:
+        # Podcast / interview layouts: fixed column / quadrant geometry, always full-bleed 9:16
+        filters.append(build_multi_speaker_graph(streamer_preset))
+        current_v = "[layout_base]"
+
+    elif streamer_preset == SCREEN_BUBBLE_PRESET:
+        # Screen content on top, speaker in a circular bubble below
+        filters.append(build_screen_bubble_graph(background_style, face_box, face_center_ratio))
+        current_v = "[layout_base]"
+
+    elif streamer_preset == "split_top_cam":
         if aspect_ratio == "16:9":
             # 16:9 split: top cam 1080x608 (16:9) tightly cropped around face, bottom feed 1080x608 (16:9)
             cam_h = "min(ih, max(240, ih*0.38))"
@@ -323,6 +342,8 @@ def build_ffmpeg_filtergraph(
         if title_y_percent is not None:
             canvas_h = 1080 if aspect_ratio == "16:9_landscape" else 1920
             y_pos = int(round(canvas_h * (float(title_y_percent) / 100.0)))
+        elif streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+            y_pos = int(round(1920 * LAYOUT_DEFAULT_POSITIONS[streamer_preset]["title_y"] / 100.0))
         elif streamer_preset == "split_top_cam":
             y_pos = int(round(1920 * 0.045))
         else:

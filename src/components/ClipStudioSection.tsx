@@ -22,6 +22,8 @@ import { getStoredCookies, hasStoredCookies } from '../utils/cookieUtils';
 import { detectFaceClientSide } from '../utils/clientFaceDetector';
 import { isMobileDevice, isLocalEnvironment } from '../utils/deviceUtils';
 import { isWebCodecsGpuSupported } from '../services/webcodecsRenderer';
+import { isNewLayout, isFacecamPreset, LAYOUT_DEFAULT_POSITIONS } from '../utils/layoutPresets';
+import { SAFE_ZONE_OPTIONS } from '../utils/safeZones';
 import type {
   ViralClip,
   RenderSettings,
@@ -31,6 +33,7 @@ import type {
   CaptionFont,
   TitlePosition,
   StreamerPreset,
+  SafeZoneOption,
   FacecamPosition,
   FontSizeOption,
   TextCaseOption,
@@ -82,6 +85,10 @@ const CAPTION_STYLE_CONFIG: Record<CaptionStyle, { highlight: string; sample: [s
   electric_cyan: { highlight: '#00F0FF', sample: ['ELECTRIC', 'CYAN'] },
   golden_aura: { highlight: '#FFB800', sample: ['GOLDEN', 'MOMENT'] },
   clean_minimal: { highlight: '#38BDF8', sample: ['CLEAN', 'SUBTITLE'] },
+  dynamic_minimal: { highlight: '#FFFFFF', sample: ['DYNAMIC', 'MINIMAL'] },
+  pill_box: { highlight: '#FFE600', sample: ['PILL', 'BOX'] },
+  typewriter: { highlight: '#FFFFFF', sample: ['TYPE', 'WRITER'] },
+  quiet_lowercase: { highlight: '#FFF1B8', sample: ['quiet', 'lowercase'] },
   none: { highlight: '#FFFFFF', sample: ['', ''] },
 };
 
@@ -261,6 +268,7 @@ export interface StudioPreferences {
   manualCropX?: number;
   isManualCropX?: boolean;
   streamerPreset?: StreamerPreset;
+  safeZone?: SafeZoneOption;
   facecamPosition?: FacecamPosition;
   titlePosition?: TitlePosition;
   captionStyle?: CaptionStyle;
@@ -332,6 +340,7 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   manualCropX: 50,
   isManualCropX: false,
   streamerPreset: 'none',
+  safeZone: 'off',
   facecamPosition: 'auto',
   titlePosition: 'auto',
   captionStyle: 'viral_pop',
@@ -419,6 +428,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [manualCropX, setManualCropX] = useState<number>(() => getSavedStudioPreferences().manualCropX ?? DEFAULT_STUDIO_PREFS.manualCropX);
   const [isManualCropX, setIsManualCropX] = useState<boolean>(() => getSavedStudioPreferences().isManualCropX ?? DEFAULT_STUDIO_PREFS.isManualCropX);
   const [streamerPreset, setStreamerPreset] = useState<StreamerPreset>(() => getSavedStudioPreferences().streamerPreset ?? DEFAULT_STUDIO_PREFS.streamerPreset);
+  const [safeZone, setSafeZone] = useState<SafeZoneOption>(() => getSavedStudioPreferences().safeZone ?? DEFAULT_STUDIO_PREFS.safeZone);
   const [facecamPosition, setFacecamPosition] = useState<FacecamPosition>(() => getSavedStudioPreferences().facecamPosition ?? DEFAULT_STUDIO_PREFS.facecamPosition);
   const [titlePrefix, setTitlePrefix] = useState<string>(() => getSavedStudioPreferences().titlePrefix ?? DEFAULT_STUDIO_PREFS.titlePrefix);
   const [titleSuffix, setTitleSuffix] = useState<string>(() => getSavedStudioPreferences().titleSuffix ?? DEFAULT_STUDIO_PREFS.titleSuffix);
@@ -1639,6 +1649,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     lines: number,
     preset: StreamerPreset = streamerPreset
   ): { titleY: number; subtitleY: number; subCenterY: number } => {
+    if (isNewLayout(preset)) {
+      const d = LAYOUT_DEFAULT_POSITIONS[preset];
+      return { titleY: d.titleY, subtitleY: d.subtitleY, subCenterY: 50 };
+    }
     if (preset === 'split_top_cam') {
       return {
         titleY: lines >= 3 ? 3.5 : 4.5,
@@ -1690,6 +1704,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     lines: number,
     preset: StreamerPreset = streamerPreset
   ) => {
+    if (isNewLayout(preset)) {
+      return { maxTitleY: 40.0, maxSubY: 50.0 };
+    }
     if (preset === 'split_top_cam') {
       return {
         maxTitleY: 35.0,
@@ -1824,6 +1841,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       manualCropX,
       isManualCropX,
       streamerPreset,
+      safeZone,
       facecamPosition,
       titlePosition,
       captionStyle,
@@ -1862,6 +1880,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     backgroundStyle,
     enableFaceTracking,
     streamerPreset,
+    safeZone,
     facecamPosition,
     titlePosition,
     captionStyle,
@@ -1896,6 +1915,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setBackgroundStyle(DEFAULT_STUDIO_PREFS.backgroundStyle);
     setEnableFaceTracking(DEFAULT_STUDIO_PREFS.enableFaceTracking);
     setStreamerPreset(DEFAULT_STUDIO_PREFS.streamerPreset);
+    setSafeZone(DEFAULT_STUDIO_PREFS.safeZone);
     setFacecamPosition(DEFAULT_STUDIO_PREFS.facecamPosition);
     setTitlePosition(DEFAULT_STUDIO_PREFS.titlePosition);
     setCaptionStyle(DEFAULT_STUDIO_PREFS.captionStyle);
@@ -1957,6 +1977,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       backgroundStyle,
       enableFaceTracking,
       streamerPreset,
+      safeZone,
       facecamPosition,
       faceBox: faceBox?.found ? faceBox : undefined,
       titleText: enrichedSelectedClips.length === 1 ? formattedTitle : undefined,
@@ -2130,7 +2151,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               <span className="group-badge">{t.studio.canvasBadge}</span>
             </div>
 
-            <div className="aspect-options-grid">
+            <div className="aspect-options-grid" style={isNewLayout(streamerPreset) ? { opacity: 0.4, pointerEvents: 'none' } : undefined} aria-disabled={isNewLayout(streamerPreset)}>
               <button
                 type="button"
                 className={`aspect-card-btn ${aspectRatio === '9:16' ? 'active' : ''}`}
@@ -2393,9 +2414,68 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               >
                 {t.studio.streamerPip}
               </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'two_speaker' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('two_speaker');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'two_speaker');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerTwoSpeaker}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'three_speaker' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('three_speaker');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'three_speaker');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerThreeSpeaker}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'four_speaker' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('four_speaker');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'four_speaker');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerFourSpeaker}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'screen_bubble' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('screen_bubble');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'screen_bubble');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerScreenBubble}
+              </button>
             </div>
 
-            {streamerPreset !== 'none' && (
+            {isNewLayout(streamerPreset) && (
+              <p className="layout-hint">
+                {t.studio.layoutAspectLocked}
+                {!isFacecamPreset(streamerPreset) ? ` ${t.studio.layoutMultiSpeakerHint}` : ''}
+              </p>
+            )}
+
+            {isFacecamPreset(streamerPreset) && (
               <div className="streamer-facecam-position-wrap" style={{ marginTop: '0.85rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
                   <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
@@ -2430,6 +2510,32 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 </p>
               </div>
             )}
+          </div>
+
+          {/* 3b. Platform safe zone */}
+          <div className="studio-card-group group-safe-zone">
+            <div className="group-header">
+              <span className="group-title">{t.studio.safeZoneTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {SAFE_ZONE_OPTIONS.map(opt => (
+                <button
+                  key={opt}
+                  type="button"
+                  className={`pill-btn ${safeZone === opt ? 'active' : ''}`}
+                  onClick={() => setSafeZone(opt)}
+                >
+                  {{
+                    off: t.studio.safeZoneOff,
+                    tiktok: t.studio.safeZoneTiktok,
+                    reels: t.studio.safeZoneReels,
+                    shorts: t.studio.safeZoneShorts,
+                    universal: t.studio.safeZoneUniversal,
+                  }[opt]}
+                </button>
+              ))}
+            </div>
+            <p className="safe-zone-hint">{t.studio.safeZoneHint}</p>
           </div>
 
           {/* 4. Title / Hook Banner */}
@@ -3047,6 +3153,62 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   <span className="minimal-pill">{t.studio.styleCleanMinimal}</span>
                 </div>
                 <span className="caption-style-sub">{t.studio.styleCleanMinimalSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card dynamic-minimal ${captionStyle === 'dynamic_minimal' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('dynamic_minimal');
+                  setLastActiveCaptionStyle('dynamic_minimal');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="dm-word">{t.studio.styleDynamicMinimal}</span>
+                </div>
+                <span className="caption-style-sub">{t.studio.styleDynamicMinimalSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card pill-box ${captionStyle === 'pill_box' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('pill_box');
+                  setLastActiveCaptionStyle('pill_box');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="pb-pill">{t.studio.stylePillBox}</span>
+                </div>
+                <span className="caption-style-sub">{t.studio.stylePillBoxSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card typewriter ${captionStyle === 'typewriter' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('typewriter');
+                  setLastActiveCaptionStyle('typewriter');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="tw-text">{t.studio.styleTypewriter}<span className="tw-caret">|</span></span>
+                </div>
+                <span className="caption-style-sub">{t.studio.styleTypewriterSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card quiet-lowercase ${captionStyle === 'quiet_lowercase' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('quiet_lowercase');
+                  setLastActiveCaptionStyle('quiet_lowercase');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="ql-text">{t.studio.styleQuietLowercase}</span>
+                </div>
+                <span className="caption-style-sub">{t.studio.styleQuietLowercaseSub}</span>
               </button>
 
               <button
@@ -4761,6 +4923,27 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       </div>
                       <div className="wireframe-split-divider"></div>
                     </>
+                  )}
+
+                  {/* Schematic overlay for the podcast / screen layouts (exact geometry is applied at render time) */}
+                  {isNewLayout(streamerPreset) && (
+                    <div className="layout-schematic" aria-hidden="true">
+                      {streamerPreset === 'two_speaker' && [0, 1].map(i => (
+                        <div key={i} className="layout-tile" style={{ top: `${i * 50}%`, left: 0, width: '100%', height: '50%' }}>SPEAKER {i + 1}</div>
+                      ))}
+                      {streamerPreset === 'three_speaker' && [0, 1, 2].map(i => (
+                        <div key={i} className="layout-tile" style={{ top: `${(i * 100) / 3}%`, left: 0, width: '100%', height: `${100 / 3}%` }}>SPEAKER {i + 1}</div>
+                      ))}
+                      {streamerPreset === 'four_speaker' && [0, 1, 2, 3].map(i => (
+                        <div key={i} className="layout-tile" style={{ top: `${Math.floor(i / 2) * 50}%`, left: `${(i % 2) * 50}%`, width: '50%', height: '50%' }}>SPEAKER {i + 1}</div>
+                      ))}
+                      {streamerPreset === 'screen_bubble' && (
+                        <>
+                          <div className="layout-tile" style={{ top: '20.8%', left: 0, width: '100%', height: '31.7%' }}>SCREEN</div>
+                          <div className="layout-tile layout-bubble" style={{ top: '55.2%', left: '27.8%', width: '44.4%', height: '25%' }}>FACE</div>
+                        </>
+                      )}
+                    </div>
                   )}
 
                   {/* Content scaled by aspect ratio with real playable video */}

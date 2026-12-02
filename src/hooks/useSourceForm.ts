@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
 import { isAiProvider, type AiProvider } from '../services/providerSettings';
+import type { DurationPref } from '../types';
 
 export function useSourceForm() {
   const [url, setUrl] = useState('');
@@ -22,9 +23,9 @@ export function useSourceForm() {
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Duration & AI configuration states
-  const [durationPref, setDurationPref] = useState<'15s' | '30s' | '60s' | 'auto'>(() => {
+  const [durationPref, setDurationPref] = useState<DurationPref>(() => {
     const saved = localStorage.getItem('cheat_clip_duration_pref');
-    if (saved === '15s' || saved === '30s' || saved === '60s' || saved === 'auto') return saved;
+    if (saved === '15s' || saved === '30s' || saved === '60s' || saved === '90s' || saved === 'auto') return saved;
     return '30s';
   });
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('cheat_clip_gemini_api_key') || '');

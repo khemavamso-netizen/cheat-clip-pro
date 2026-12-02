@@ -391,7 +391,7 @@
 /* Streamer Presets */
 .streamer-presets-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 0.5rem;
 }
 
@@ -1387,3 +1387,21 @@
   color: #94a3b8 !important;
 }
 
+
+/* 2026 caption styles (dynamic minimal / pill box / typewriter / quiet lowercase) */
+.caption-preview-text .dm-word { color: #fff; letter-spacing: 0.02em; }
+.caption-preview-text .pb-pill { background: #ffe600; color: #101010; padding: 0.05rem 0.45rem; border-radius: 999px; text-shadow: none; }
+.caption-preview-text .tw-text { font-family: 'Courier New', monospace; letter-spacing: 0.04em; }
+.caption-preview-text .tw-caret { opacity: 0.8; animation: tw-blink 1s steps(2, start) infinite; }
+.caption-preview-text .ql-text { color: #fff1b8; font-weight: 400; text-transform: lowercase; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5); }
+@keyframes tw-blink { to { visibility: hidden; } }
+
+/* Platform safe zone selector + layout hints */
+.safe-zone-hint, .layout-hint { font-size: 0.72rem; color: var(--text-muted, #94a3b8); margin: 0.35rem 0 0 0; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; }
+.clip-label-chip { font-size: 0.68rem; padding: 0.12rem 0.55rem; border-radius: 999px; border: 1px solid rgba(var(--primary-rgb), 0.35); background: rgba(var(--primary-rgb), 0.12); color: #e9d5ff; }
+
+/* Layout schematic shown in the studio preview for the multi-speaker / screen-bubble layouts */
+.layout-schematic { position: absolute; inset: 0; z-index: 11; pointer-events: none; }
+.layout-tile { position: absolute; box-sizing: border-box; border: 1px dashed rgba(var(--primary-rgb), 0.7); background: rgba(var(--primary-rgb), 0.08); color: #e9d5ff; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em; display: flex; align-items: center; justify-content: center; }
+.layout-tile.layout-bubble { border-radius: 50%; }

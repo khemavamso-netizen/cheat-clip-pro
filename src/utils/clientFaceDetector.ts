@@ -9,6 +9,8 @@
  * top-right, bottom-left, top-left, center) with zero server roundtrips.
  */
 
+import { isFacecamPreset } from './layoutPresets';
+
 export interface DetectedFaceBox {
   found: boolean;
   cx: number; // 0.0 to 1.0 (horizontal center)
@@ -24,7 +26,7 @@ export async function detectFaceClientSide(
   streamerPreset: string = 'none'
 ): Promise<DetectedFaceBox> {
   const pos = (facecamPosition || 'auto').toLowerCase().trim();
-  const isStreamer = streamerPreset === 'split_top_cam' || streamerPreset === 'pip_corner' || streamerPreset !== 'none';
+  const isStreamer = isFacecamPreset(streamerPreset);
 
   // 1. Fixed preset defaults if specific manual position selected
   if (pos === 'bottom_right') {

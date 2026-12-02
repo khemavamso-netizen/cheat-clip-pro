@@ -1,8 +1,10 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { CAPTION_STYLE_CONFIG, applyLetterCase, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from './captionUtils';
 import type { CaptionChunk } from './captionUtils';
-import type { CaptionStyle, SubtitlePositionMode } from '../types';
+import type { CaptionStyle, SafeZoneOption, StreamerPreset, SubtitlePositionMode } from '../types';
 import { detectFaceClientSide } from '../utils/clientFaceDetector';
+import { SCREEN_BUBBLE, effectiveAspectRatio, isFacecamPreset, isNewLayout } from '../utils/layoutPresets';
+import { clampSubtitleYPx, clampTitleTopPx } from '../utils/safeZones';
 
 export interface WebCodecsRenderOptions {
   videoSourceUrl: string;
@@ -29,7 +31,9 @@ export interface WebCodecsRenderOptions {
   subtitlePositionMode?: SubtitlePositionMode;
   subtitleCenterYPercent?: number;
   // Streamer & Facecam
-  streamerPreset?: 'none' | 'split_top_cam' | 'pip_corner';
+  streamerPreset?: StreamerPreset;
+  // Platform UI safe zone (title / subtitle are kept out of the top & bottom UI bands). 'off' = disabled.
+  safeZone?: SafeZoneOption;
   facecamPosition?: string;
   faceBox?: { found?: boolean; cx: number; cy: number; w?: number; h?: number };
   cropXPercent?: number;
@@ -162,7 +166,8 @@ function drawTitleOnCanvas(
   titleFont: string = 'Outfit',
   baseFontSizePx: number = 75,
   titleDuration: string = 'entire',
-  elapsedSec: number = 0
+  elapsedSec: number = 0,
+  safeZone: SafeZoneOption | string = 'off'
 ) {
   if (!titleText || !titleText.trim()) return;
   if (titleDuration === '5s' && elapsedSec > 5.0) return;
@@ -197,7 +202,7 @@ function drawTitleOnCanvas(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
-  const titleY = Math.round(canvasHeight * (yPercent / 100.0));
+  const titleY = clampTitleTopPx(Math.round(canvasHeight * (yPercent / 100.0)), safeZone);
   const centerX = canvasWidth / 2;
   const lineHeight = fontSize * 1.15;
 
@@ -239,7 +244,8 @@ function drawCaptionsOnCanvas(
   yPercent: number = 21,
   textCase: string = 'uppercase',
   positionMode: SubtitlePositionMode = 'bottom',
-  centerYPercent: number = 50
+  centerYPercent: number = 50,
+  safeZone: SafeZoneOption | string = 'off'
 ) {
   if (!chunks || !chunks.length || !style || style === 'none') return;
 
@@ -297,15 +303,128 @@ function drawCaptionsOnCanvas(
   } else {
     subY = Math.round(canvasHeight * (1.0 - (yPercent / 100.0)));
   }
+  // Safe zone only applies to the portrait canvas; text is drawn vertically centred on subY
+  if (canvasHeight > canvasWidth) {
+    subY = clampSubtitleYPx(subY, safeZone, true, Math.round(fontSize * 1.25), canvasHeight);
+  }
   const centerX = canvasWidth / 2;
 
   // 4. Measure words to horizontally center the line
-  const formattedWords = activeChunk.words.map(w => applyLetterCase(w.text, textCase));
+  const effectiveCase = style === 'quiet_lowercase' ? 'lowercase' : textCase;
+  const formattedWords = activeChunk.words.map(w => applyLetterCase(w.text, effectiveCase));
   const spaceWidth = ctx.measureText(' ').width;
   const wordMetrics = formattedWords.map(txt => ctx.measureText(txt).width);
   const totalLineWidth = wordMetrics.reduce((a, b) => a + b, 0) + (formattedWords.length - 1) * spaceWidth;
 
   let currentX = centerX - (totalLineWidth / 2);
+
+  // 4b. Caption modes added from the 2026 clipper analysis. They mirror the ASS modes in backend/video_engine.py:
+  //     single_word (dynamic_minimal), pill (pill_box), typewriter, static (quiet_lowercase).
+  const strokeW = Math.max(3, 5.0 * scaleFactor);
+  const drawOutlined = (txt: string, x: number, y: number, fill: string, stroke = '#000000', lw = strokeW) => {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw;
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.strokeText(txt, x, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(txt, x, y);
+  };
+
+  if (style === 'dynamic_minimal') {
+    const idx = activeWordIdx >= 0 ? activeWordIdx : 0;
+    const p = Math.min(1, wordProgress / 0.25);
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.65 * p;
+    ctx.translate(centerX, subY);
+    const sc = 0.92 + 0.08 * p;
+    ctx.scale(sc, sc);
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = 6 * scaleFactor;
+    ctx.shadowOffsetY = 2 * scaleFactor;
+    drawOutlined(formattedWords[idx], 0, 0, '#FFFFFF');
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'pill_box') {
+    const padX = 18 * scaleFactor;
+    const padY = 10 * scaleFactor;
+    for (let i = 0; i < formattedWords.length; i++) {
+      const wx = currentX + wordMetrics[i] / 2;
+      const isActive = i === activeWordIdx;
+      if (isActive) {
+        const bw = wordMetrics[i] + padX * 2;
+        const bh = fontSize * 1.1 + padY * 2;
+        ctx.save();
+        ctx.fillStyle = highlightColor;
+        ctx.beginPath();
+        if (typeof (ctx as any).roundRect === 'function') {
+          (ctx as any).roundRect(wx - bw / 2, subY - bh / 2, bw, bh, bh / 2.6);
+        } else {
+          ctx.rect(wx - bw / 2, subY - bh / 2, bw, bh);
+        }
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        ctx.fillStyle = '#101010';
+        ctx.fillText(formattedWords[i], wx, subY);
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.9)';
+        ctx.shadowBlur = 6 * scaleFactor;
+        drawOutlined(formattedWords[i], wx, subY, '#FFFFFF');
+        ctx.restore();
+      }
+      currentX += wordMetrics[i] + spaceWidth;
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'typewriter') {
+    ctx.textAlign = 'left';
+    for (let i = 0; i < formattedWords.length; i++) {
+      const w = activeChunk.words[i];
+      let visible = formattedWords[i];
+      if (currentTime < w.start) {
+        visible = ''; // hidden, but the slot stays reserved so nothing shifts horizontally
+      } else if (i === activeWordIdx) {
+        const reveal = Math.min(1, wordProgress / 0.8);
+        visible = formattedWords[i].slice(0, Math.max(1, Math.ceil(formattedWords[i].length * reveal)));
+      }
+      if (visible) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.9)';
+        ctx.shadowBlur = 5 * scaleFactor;
+        drawOutlined(visible, currentX, subY, '#FFFFFF', '#111111');
+        ctx.restore();
+      }
+      currentX += wordMetrics[i] + spaceWidth;
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (style === 'quiet_lowercase') {
+    ctx.font = `400 ${fontSize}px ${getFontFamilyWithFallback(fontFamily)}`;
+    const qMetrics = formattedWords.map(txt => ctx.measureText(txt).width);
+    const qSpace = ctx.measureText(' ').width;
+    let qx = centerX - (qMetrics.reduce((a, b) => a + b, 0) + (formattedWords.length - 1) * qSpace) / 2;
+    for (let i = 0; i < formattedWords.length; i++) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 8 * scaleFactor;
+      ctx.shadowOffsetY = 3 * scaleFactor;
+      drawOutlined(formattedWords[i], qx + qMetrics[i] / 2, subY, highlightColor, '#101820', Math.max(2, 2.4 * scaleFactor));
+      ctx.restore();
+      qx += qMetrics[i] + qSpace;
+    }
+    ctx.restore();
+    return;
+  }
 
   // 5. Draw each word with bouncing pop scale on the active word
   for (let i = 0; i < formattedWords.length; i++) {
@@ -539,7 +658,7 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
     startTime = 0,
     endTime,
     clipTimeOffset = 0,
-    aspectRatio = '9:16',
+    aspectRatio: aspectRatioOpt = '9:16',
     backgroundStyle = 'blur',
     titleText,
     titleYPercent = 15,
@@ -557,6 +676,7 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
     subtitlePositionMode = 'bottom',
     subtitleCenterYPercent = 50,
     streamerPreset = 'none',
+    safeZone = 'off',
     facecamPosition = 'auto',
     faceBox,
     cropXPercent,
@@ -574,6 +694,9 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
   if (!isWebCodecsGpuSupported()) {
     throw new Error('WebCodecs Hardware API is not supported in this browser.');
   }
+
+  // New layouts (two/three/four speaker, screen bubble) always render on the 9:16 canvas
+  const aspectRatio = effectiveAspectRatio(aspectRatioOpt, streamerPreset) as WebCodecsRenderOptions['aspectRatio'];
 
   if (onProgress) onProgress(5, 'Initializing Client GPU Hardware Encoder...');
 
@@ -680,7 +803,8 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
 
   // 3. Resolve facecam coordinates (client-side AI detection or preset)
   let effectiveFaceBox = faceBox;
-  if (!effectiveFaceBox || !effectiveFaceBox.found || typeof effectiveFaceBox.cx !== 'number') {
+  const needsFaceDetection = !(isNewLayout(streamerPreset) && !isFacecamPreset(streamerPreset)); // multi-speaker tiles are fixed geometry
+  if (needsFaceDetection && (!effectiveFaceBox || !effectiveFaceBox.found || typeof effectiveFaceBox.cx !== 'number')) {
     try {
       const sampleTime = startTime + Math.min(2.0, totalDuration * 0.15);
       video.currentTime = sampleTime;
@@ -695,8 +819,8 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
     }
   }
 
-  let defaultFcX = (streamerPreset !== 'none') ? 0.85 : 0.50;
-  let defaultFcY = (streamerPreset !== 'none') ? 0.78 : 0.35;
+  let defaultFcX = isFacecamPreset(streamerPreset) ? 0.85 : 0.50;
+  let defaultFcY = isFacecamPreset(streamerPreset) ? 0.78 : 0.35;
   const posLower = (facecamPosition || 'auto').toLowerCase().trim();
   if (posLower === 'bottom_right') { defaultFcX = 0.85; defaultFcY = 0.78; }
   else if (posLower === 'top_right') { defaultFcX = 0.85; defaultFcY = 0.22; }
@@ -979,7 +1103,59 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
     }
 
     // Composite Foreground Video according to Streamer Preset & Aspect Ratio (100% parity with server NVENC engine)
-    if (!isLandscape && streamerPreset === 'split_top_cam') {
+    if (isNewLayout(streamerPreset)) {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      // Draws a source window into a destination tile (mirrors the ffmpeg crop+scale tiles)
+      const tile = (cx: number, cy: number, cw: number, ch: number, dx: number, dy: number, dw: number, dh: number) => {
+        const sx = Math.max(0, Math.min(vw - cw, cx - cw / 2));
+        const sy = Math.max(0, Math.min(vh - ch, cy - ch / 2));
+        ctx.drawImage(video, sx, sy, cw, ch, dx, dy, dw, dh);
+      };
+      if (streamerPreset === 'two_speaker') {
+        const cw = Math.min(vw / 2, vh * 9 / 8);
+        const ch = cw * 8 / 9;
+        const cy = vh * 0.42;
+        tile(vw * 0.25, cy, cw, ch, 0, 0, 1080, 960);
+        tile(vw * 0.75, cy, cw, ch, 0, 960, 1080, 960);
+      } else if (streamerPreset === 'three_speaker') {
+        const cw = Math.min(vw / 3, vh * 27 / 16);
+        const ch = cw * 16 / 27;
+        const cy = vh * 0.42;
+        [1, 3, 5].forEach((k, i) => tile(vw * k / 6, cy, cw, ch, 0, i * 640, 1080, 640));
+      } else if (streamerPreset === 'four_speaker') {
+        const ch = Math.min(vh / 2, vw / 2 * 16 / 9);
+        const cw = ch * 9 / 16;
+        [[0.25, 0.25, 0, 0], [0.75, 0.25, 540, 0], [0.25, 0.75, 0, 960], [0.75, 0.75, 540, 960]]
+          .forEach(([fx, fy, dx, dy]) => tile(vw * fx, vh * fy, cw, ch, dx, dy, 540, 960));
+      } else {
+        // screen_bubble: screen on top (16:9 centre crop), speaker in a circular bubble below
+        const { screenY, screenW, screenH, bubbleD, bubbleX, bubbleY, ring } = SCREEN_BUBBLE;
+        const sw = Math.min(vw, vh * 16 / 9);
+        const sh = Math.min(vh, vw * 9 / 16);
+        ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, screenY, screenW, screenH);
+
+        const camSide = Math.min(vh, Math.min(vw, Math.max(240, vh * 0.45)));
+        const camX = Math.max(0, Math.min(vw - camSide, vw * fcx - camSide / 2));
+        const camY = Math.max(0, Math.min(vh - camSide, vh * fcy - camSide / 2));
+        const bcx = bubbleX + bubbleD / 2;
+        const bcy = bubbleY + bubbleD / 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bcx, bcy, bubbleD / 2 + ring, 0, Math.PI * 2);
+        ctx.fillStyle = '#EBEBEB';
+        ctx.shadowColor = 'rgba(0,0,0,0.6)';
+        ctx.shadowBlur = 14;
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bcx, bcy, bubbleD / 2, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(video, camX, camY, camSide, camSide, bubbleX, bubbleY, bubbleD, bubbleD);
+        ctx.restore();
+      }
+    } else if (!isLandscape && streamerPreset === 'split_top_cam') {
       if (aspectRatio === '16:9') {
         // 16:9 Split: top cam 1080x608, bottom gameplay 1080x608 (centered at Y=352)
         const camH = Math.min(video.videoHeight, Math.max(240, video.videoHeight * 0.38));
@@ -1144,7 +1320,8 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
       titleFont,
       titleFontSizePx,
       titleDuration,
-      elapsedSec
+      elapsedSec,
+      isLandscape ? 'off' : safeZone
     );
 
     // Draw Bouncing Subtitles Overlay (Strict check: only when subtitles are enabled and style is not none)
@@ -1162,7 +1339,8 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         subtitleYPercent,
         textCase,
         subtitlePositionMode,
-        subtitleCenterYPercent
+        subtitleCenterYPercent,
+        isLandscape ? 'off' : safeZone
       );
     }
 

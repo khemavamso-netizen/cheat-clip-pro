@@ -20,6 +20,10 @@ export const CAPTION_STYLE_CONFIG: Record<CaptionStyle, { highlight: string; sam
   electric_cyan: { highlight: '#00F0FF', sample: ['ELECTRIC', 'CYAN'] },
   golden_aura: { highlight: '#FFB800', sample: ['GOLDEN', 'MOMENT'] },
   clean_minimal: { highlight: '#38BDF8', sample: ['CLEAN', 'SUBTITLE'] },
+  dynamic_minimal: { highlight: '#FFFFFF', sample: ['DYNAMIC', 'MINIMAL'] },
+  pill_box: { highlight: '#FFE600', sample: ['PILL', 'BOX'] },
+  typewriter: { highlight: '#FFFFFF', sample: ['TYPE', 'WRITER'] },
+  quiet_lowercase: { highlight: '#FFF1B8', sample: ['quiet', 'lowercase'] },
   none: { highlight: '#FFFFFF', sample: ['', ''] },
 };
 

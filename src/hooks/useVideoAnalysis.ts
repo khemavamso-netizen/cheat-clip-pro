@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { type AiProvider, extraProviderModelLabel, extraProviderPayload, getExtraProviderSettings } from '../services/providerSettings';
-import type { AnalyzeResponse, ViralClip } from '../types';
+import type { AnalyzeResponse, DurationPref, ViralClip } from '../types';
 import { isGoogleDriveUrl, extractVideoId } from '../utils/urlUtils';
 import { getStoredCookies } from '../utils/cookieUtils';
 import { extractAudioFromVideoClient } from '../utils/audioExtractor';
@@ -32,7 +32,7 @@ interface UseVideoAnalysisOptions {
   customBaseUrl: string;
   customApiKey: string;
   customModel: string;
-  durationPref: '15s' | '30s' | '60s' | 'auto';
+  durationPref: DurationPref;
   customPrompt: string;
   targetClipCount: number;
   clipCountMode: 'auto' | 'custom';

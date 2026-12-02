@@ -12,6 +12,8 @@ class ViralClip(BaseModel):
     title_suggestion: str = Field(default="", description="Catchy alternative title suggestion. MUST NEVER use first-person pronouns ('I', 'me', 'my'). Attribute to speaker or objective topic.")
     caption_suggestion: str = Field(default="", description="Engaging social media caption suggestion attributing quotes or insights to the speaker.")
     hashtag_suggestion: str = Field(default="", description="Relevant hashtags suggestion (e.g. #hashtag1 #hashtag2)")
+    hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
+    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight.")
 
 class ViralClipGemini(BaseModel):
     title: str = Field(description="Catchy clip title, max 8 words, in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English is English, Indonesian is Indonesian, Spanish is Spanish). NEVER use first-person pronouns ('I', 'me', 'my', 'myself', 'aku', 'saya'). Attribute to the person speaking by name, host/guest title, or use third-person objective framing so it does not look like the user's opinion.")
@@ -23,6 +25,8 @@ class ViralClipGemini(BaseModel):
     title_suggestion: str = Field(default="", description="Catchy alternative title suggestion in the EXACT SAME LANGUAGE as the video transcript (DO NOT translate). STRICT RULE: NEVER use first-person ('I', 'me', 'my', 'saya', 'aku'). Attribute to the speaker/host/guest by name or topic.")
     caption_suggestion: str = Field(default="", description="Engaging social media caption suggestion written in the EXACT SAME LANGUAGE as the video transcript (DO NOT translate to any other language), attributing insights or story to the speaker.")
     hashtag_suggestion: str = Field(default="", description="Relevant hashtags suggestion in the SAME LANGUAGE as the video transcript (e.g. #hashtag1 #hashtag2)")
+    hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
+    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight.")
 
 class VideoAnalysis(BaseModel):
     summary: str = Field(description="1-2 sentence video summary in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English stays English, Indonesian stays Indonesian, Spanish stays Spanish), followed by 2-4 relevant hashtags")
@@ -30,7 +34,7 @@ class VideoAnalysis(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     url: str = Field(..., description="YouTube video URL")
-    duration: str = Field("30s", description="Target clip duration: '15s', '30s', '60s', or 'auto'")
+    duration: str = Field("30s", description="Target clip duration: '15s', '30s', '60s', '90s', or 'auto'")
     api_key: Optional[str] = Field(None, description="Optional custom Gemini or fallback API key provided by the user")
     api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', 'openai_compatible', 'ninerouter' (local 9router gateway) or 'cli' (installed agent CLI)")
     openrouter_key: Optional[str] = Field(None, description="Optional OpenRouter API key provided by the user")

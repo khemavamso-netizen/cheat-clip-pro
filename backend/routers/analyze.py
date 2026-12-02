@@ -88,6 +88,19 @@ from backend.utils.text import (
 )
 
 
+# Controlled vocabularies for the two clip labels (kept in English on purpose: they are enum codes, not display text)
+HOOK_TYPES = ("outcome_first", "expert_explainer", "contrarian", "specific_number", "imperative", "other")
+CLIP_FORMATS = ("hot_take", "reaction_moment", "micro_lesson", "story_moment", "highlight")
+
+
+def normalize_clip_label(value, allowed) -> str:
+    """Maps a model-provided label onto the controlled vocabulary; unknown / missing values become ''."""
+    if value is None:
+        return ""
+    key = re.sub(r"[\s\-]+", "_", str(value).strip().lower())
+    return key if key in allowed else ""
+
+
 def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
     raw_clips = data.get("clips") or []
     formatted_clips = []
@@ -106,6 +119,8 @@ def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
             "title_suggestion": title_sug,
             "caption_suggestion": str(c.get('caption_suggestion', '') or ''),
             "hashtag_suggestion": str(c.get('hashtag_suggestion', '') or ''),
+            "hook_type": normalize_clip_label(c.get('hook_type'), HOOK_TYPES),
+            "clip_format": normalize_clip_label(c.get('clip_format'), CLIP_FORMATS),
         })
     return {
         "summary": str(data.get("summary", "") or ""),
@@ -178,6 +193,8 @@ def parse_lenient_json_analysis(raw_text: str, channel: str = "", lang_code: str
                 sug_m = re.search(r'"title_suggestion"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', block)
                 cap_m = re.search(r'"caption_suggestion"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', block)
                 tag_m = re.search(r'"hashtag_suggestion"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', block)
+                hook_type_m = re.search(r'"hook_type"\s*:\s*"([^"]*)"', block)
+                clip_fmt_m = re.search(r'"clip_format"\s*:\s*"([^"]*)"', block)
                 quotes_m = re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', block)
 
                 clip_obj = {
@@ -190,6 +207,8 @@ def parse_lenient_json_analysis(raw_text: str, channel: str = "", lang_code: str
                     "title_suggestion": sug_m.group(1) if sug_m else "",
                     "caption_suggestion": cap_m.group(1) if cap_m else "",
                     "hashtag_suggestion": tag_m.group(1) if tag_m else "",
+                    "hook_type": hook_type_m.group(1) if hook_type_m else "",
+                    "clip_format": clip_fmt_m.group(1) if clip_fmt_m else "",
                 }
 
             if clip_obj.get("start_time", 0.0) or clip_obj.get("end_time", 0.0) or clip_obj.get("title"):
@@ -1622,7 +1641,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             duration_presets = {
                 "15s": {"target": "14-22s", "min": 12.0, "max": 25.0},
                 "30s": {"target": "25-42s", "min": 20.0, "max": 48.0},
-                "60s": {"target": "48-75s", "min": 40.0, "max": 85.0}
+                "60s": {"target": "48-75s", "min": 40.0, "max": 85.0},
+                "90s": {"target": "65-90s", "min": 55.0, "max": 95.0}
             }
             preset_info = duration_presets.get(str(request.duration), {"target": "25-42s", "min": 20.0, "max": 48.0})
             dur_range = preset_info["target"]
@@ -1677,11 +1697,26 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             f"   - `title_suggestion`: Alternative title in {lang_name.upper()}.\n"
             f"   - `caption_suggestion`: Engaging social caption in {lang_name.upper()}.\n"
             f"   - `hashtag_suggestion`: Relevant hashtags in {lang_name.upper()}.\n"
+            f"   - `hook_type` and `clip_format`: English enum codes ONLY (see CLIP LABELS below). These two fields are the ONLY exception to the language rule: never translate them.\n"
             f"   - `key_quotes`: MUST be verbatim spoken quotes directly from the transcript in {lang_name.upper()}.\n"
             f"================================================================================\n\n"
             f"{duration_instruction}\n\n"
             f"{clip_count_instruction}\n\n"
             f"{focus_instruction}"
+            f"CLIP LABELS & HOOK PLACEMENT (short-form formats that perform on TikTok, Reels and Shorts):\n"
+            f"- `hook_type` = how the clip opens in its first ~2 seconds. Use exactly one of: "
+            f"outcome_first (the result, transformation or a striking number is shown or said right away), "
+            f"expert_explainer (the speaker establishes credibility, raises a curiosity gap and promises a payoff), "
+            f"contrarian (the first sentence rejects a widely held belief), "
+            f"specific_number (opens with an exact figure, count, amount or duration), "
+            f"imperative (directly tells the viewer to stop, watch or listen), other.\n"
+            f"- `clip_format` = what kind of clip it is. Use exactly one of: "
+            f"hot_take (controversial opinion or claim), reaction_moment (authentic reaction, surprise or emotional beat), "
+            f"micro_lesson (self-contained tip or explanation), story_moment (short story with setup and payoff), "
+            f"highlight (gameplay, sports or another peak moment).\n"
+            f"- HOOK PLACEMENT: the first 1.5-2 seconds decide most of a clip's reach. Choose `start_time` so the clip opens ON the hook, "
+            f"not on greetings, filler words or setup chatter, and set `hook_time` to that line.\n"
+            f"- SEARCHABLE TITLES: where it reads naturally, make the title name the topic, guest or claim so the clip can be found through in-app search.\n\n"
             f"CRITICAL TITLE & ATTRIBUTION RULES (NO FIRST-PERSON 'I' OR 'ME'):\n"
             f"1. NEVER write clip titles or title suggestions using first-person pronouns ('I', 'me', 'my', 'mine', 'myself', or equivalents in other languages such as 'saya', 'aku', 'gue')!\n"
             f"2. The user posting or curating these clips is a third-party editor, NOT the person speaking in the video. Titles must NEVER make it look like the clip is expressing the user's personal opinion, story, or reaction (e.g. NEVER write 'Why I think this is bad', 'How I made $100K', 'My biggest mistake', or 'I was shocked' / in Indonesian: NEVER 'Kenapa saya...', 'Cara aku...', 'Opini gue...').\n"
@@ -2071,6 +2106,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                             "title_suggestion": sanitize_first_person_title(getattr(c, 'title_suggestion', ''), channel, lang=lang_code),
                                             "caption_suggestion": getattr(c, 'caption_suggestion', ''),
                                             "hashtag_suggestion": getattr(c, 'hashtag_suggestion', ''),
+                                            "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
+                                            "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
                                         }
                                         for c in raw_clips
                                     ]
@@ -2138,6 +2175,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                                     "title_suggestion": sanitize_first_person_title(getattr(c, 'title_suggestion', ''), channel, lang=lang_code),
                                                     "caption_suggestion": getattr(c, 'caption_suggestion', ''),
                                                     "hashtag_suggestion": getattr(c, 'hashtag_suggestion', ''),
+                                                    "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
+                                                    "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
                                                 }
                                                 for c in raw_clips
                                             ]
@@ -2257,12 +2296,14 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                     target_len = 15.0
                 elif request.duration == "60s":
                     target_len = 60.0
+                elif request.duration == "90s":
+                    target_len = 85.0
                 elif request.duration == "auto":
                     auto_lens = [25.0, 45.0, 75.0, 35.0, 60.0, 85.0, 20.0, 50.0]
                     target_len = auto_lens[i % len(auto_lens)]
                 else:
                     target_len = 30.0
-                et = min(duration, st + min(90.0, target_len))
+                et = min(duration, st + min(95.0, target_len))
                 seg_lines = [l['text'] for l in enriched_transcript if max(l['start'], st) < min(l['end'], et)]
                 seg_text = " ".join(seg_lines).strip()
                 preview = seg_text[:60] + "..." if len(seg_text) > 60 else seg_text or f"Viral Highlight #{i+1}"
@@ -2383,7 +2424,9 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 transcript=" ".join(clip_lines),
                 title_suggestion=sanitize_first_person_title(raw_clip.get('title_suggestion', ''), channel, lang=lang_code),
                 caption_suggestion=caption_sug,
-                hashtag_suggestion=hashtag_sug
+                hashtag_suggestion=hashtag_sug,
+                hook_type=normalize_clip_label(raw_clip.get('hook_type'), HOOK_TYPES),
+                clip_format=normalize_clip_label(raw_clip.get('clip_format'), CLIP_FORMATS)
             ))
 
         # Enforce max constraint of ~200 clips for auto clip count

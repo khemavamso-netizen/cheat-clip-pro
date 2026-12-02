@@ -1558,6 +1558,16 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                   <div className={`score-badge ${clip.virality_score >= 85 ? 'score-high' : clip.virality_score >= 70 ? 'score-medium' : 'score-low'}`}>
                                     <span>{t.results.viralityBadge(clip.virality_score)}</span>
                                   </div>
+                                  {(clip.hook_type || clip.clip_format) && (
+                                    <div className="chip-row" style={{ justifyContent: 'flex-end', marginTop: 0 }}>
+                                      {clip.clip_format && t.results.clipFormatLabels[clip.clip_format] && (
+                                        <span className="clip-label-chip">{t.results.clipFormatLabels[clip.clip_format]}</span>
+                                      )}
+                                      {clip.hook_type && t.results.hookTypeLabels[clip.hook_type] && (
+                                        <span className="clip-label-chip">{t.results.hookTypeLabels[clip.hook_type]}</span>
+                                      )}
+                                    </div>
+                                  )}
                                   {!!markedClips[`${clip.start_time}_${clip.end_time}`] && (
                                     <div style={{
                                       display: 'flex',

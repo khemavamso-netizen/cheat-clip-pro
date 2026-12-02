@@ -530,7 +530,8 @@ async def detect_face(
     Detects speaker face coordinates (cx, cy, w, h) on the video at timestamp.
     Returns normalized coordinates and the frame URL.
     """
-    is_streamer = (streamer_preset or "none") in ["split_top_cam", "pip_corner"]
+    from backend.video.multi_layouts import FACECAM_PRESETS
+    is_streamer = (streamer_preset or "none") in FACECAM_PRESETS
     default_cx = 0.85 if is_streamer else 0.5
     default_cy = 0.78 if is_streamer else 0.35
     default_res = {

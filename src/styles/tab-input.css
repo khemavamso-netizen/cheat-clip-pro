@@ -139,6 +139,7 @@
 /* Custom Segmented Control for duration */
 .duration-selector {
   display: flex;
+  flex-wrap: wrap;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: var(--radius);
@@ -147,14 +148,14 @@
 }
 
 .duration-btn {
-  flex: 1;
+  flex: 1 1 78px;
   min-width: 0;
   background: transparent;
   border: 1px solid var(--border-color);
   border-radius: var(--radius);
   color: var(--text-secondary);
-  padding: 0.65rem 0.75rem;
-  font-size: 0.82rem;
+  padding: 0.6rem 0.5rem;
+  font-size: 0.8rem;
   font-family: var(--font-mono);
   font-weight: 500;
   cursor: pointer;

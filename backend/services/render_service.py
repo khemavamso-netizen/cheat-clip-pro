@@ -265,7 +265,8 @@ async def render_single_batch_clip(
                     title_font_name=settings.title_font or settings.caption_font or "Outfit",
                     title_font_size_px=settings.title_font_size_px,
                     title_text_case=settings.title_text_case or settings.text_case or "uppercase",
-                    title_x_percent=getattr(settings, "title_x_percent", 50.0)
+                    title_x_percent=getattr(settings, "title_x_percent", 50.0),
+                    safe_zone=getattr(settings, "safe_zone", "off") or "off"
                 )
                 if rendered_overlay and os.path.exists(rendered_overlay):
                     title_overlay_path = rendered_overlay
@@ -327,7 +328,8 @@ async def render_single_batch_clip(
                 title_font_size_px=settings.title_font_size_px,
                 title_text_case=settings.title_text_case or settings.text_case or "uppercase",
                 title_x_percent=getattr(settings, "title_x_percent", 50.0),
-                subtitle_offset_seconds=getattr(settings, "subtitle_offset_seconds", 0.0)
+                subtitle_offset_seconds=getattr(settings, "subtitle_offset_seconds", 0.0),
+                safe_zone=getattr(settings, "safe_zone", "off") or "off"
             )
 
         # 3. Render Final Vertical MP4
@@ -693,7 +695,8 @@ async def render_merged_batch_clips(
                     title_font_name=settings.title_font or settings.caption_font or "Outfit",
                     title_font_size_px=settings.title_font_size_px,
                     title_text_case=settings.title_text_case or settings.text_case or "uppercase",
-                    title_x_percent=getattr(settings, "title_x_percent", 50.0)
+                    title_x_percent=getattr(settings, "title_x_percent", 50.0),
+                    safe_zone=getattr(settings, "safe_zone", "off") or "off"
                 )
                 if rendered_overlay and os.path.exists(rendered_overlay):
                     title_overlay_path = rendered_overlay
@@ -728,7 +731,8 @@ async def render_merged_batch_clips(
                 title_font_name=settings.title_font or settings.caption_font or "Outfit",
                 font_size_px=settings.font_size_px,
                 title_font_size_px=settings.title_font_size_px,
-                title_text_case=settings.title_text_case or settings.text_case or "uppercase"
+                title_text_case=settings.title_text_case or settings.text_case or "uppercase",
+                safe_zone=getattr(settings, "safe_zone", "off") or "off"
             )
 
         # 4. Render Final Single MP4

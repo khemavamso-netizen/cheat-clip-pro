@@ -2351,12 +2351,17 @@ def render_title_overlay_png(
     title_font_name: Optional[str] = None,
     title_font_size_px: Optional[int] = None,
     title_text_case: Optional[str] = None,
-    title_x_percent: Optional[float] = 50.0
+    title_x_percent: Optional[float] = 50.0,
+    safe_zone: Optional[str] = "off"
 ) -> Optional[str]:
     """
     Renders the title with full-color emojis and bold styled typography into a transparent
     1080x1920 PNG overlay for seamless FFmpeg compositing.
     """
+    from backend.video.multi_layouts import LAYOUT_DEFAULT_POSITIONS, normalize_aspect_for_preset
+    from backend.video.safe_zones import clamp_title_top
+
+    target_aspect_ratio = normalize_aspect_for_preset(target_aspect_ratio, streamer_preset)
     if not title_text or title_position == "none":
         return None
 
@@ -2459,7 +2464,9 @@ def render_title_overlay_png(
         effective_title_y_pct = float(title_y_percent)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
     else:
-        if streamer_preset == "split_top_cam":
+        if streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+            effective_title_y_pct = LAYOUT_DEFAULT_POSITIONS[streamer_preset]["title_y"]
+        elif streamer_preset == "split_top_cam":
             effective_title_y_pct = 3.5 if title_line_count >= 3 else 4.5
         elif target_aspect_ratio == "1:1":
             effective_title_y_pct = 11.5 if title_line_count >= 3 else (13.5 if title_line_count == 2 else 17.0)
@@ -2470,6 +2477,9 @@ def render_title_overlay_png(
         else:  # 9:16
             effective_title_y_pct = 12.0 if title_line_count >= 3 else (14.5 if title_line_count == 2 else 17.0)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
+
+    if target_aspect_ratio != "16:9_landscape":
+        title_y = clamp_title_top(title_y, safe_zone)
 
     # Create transparent canvas
     img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
@@ -2574,7 +2584,8 @@ def generate_ass_file(
     title_font_size_px: Optional[int] = None,
     title_text_case: Optional[str] = None,
     title_x_percent: Optional[float] = 50.0,
-    subtitle_offset_seconds: Optional[float] = 0.0
+    subtitle_offset_seconds: Optional[float] = 0.0,
+    safe_zone: Optional[str] = "off"
 ) -> str:
     """
     Generates an Advanced SubStation Alpha (.ass) subtitle and title file with karaoke / word-level animation.
@@ -2583,6 +2594,15 @@ def generate_ass_file(
     Keeps title and subtitle snug and close to video content (top & bottom) without touching.
     Supports subtitle_position_mode ('bottom' | 'center') with custom center Y position.
     """
+    from backend.video.multi_layouts import LAYOUT_DEFAULT_POSITIONS, normalize_aspect_for_preset
+    from backend.video.safe_zones import clamp_subtitle_y, clamp_title_top
+
+    # New multi-speaker / screen-bubble layouts always render on the 9:16 canvas
+    target_aspect_ratio = normalize_aspect_for_preset(target_aspect_ratio, streamer_preset)
+    # "quiet_lowercase" is a lowercase-only style regardless of the selected text case
+    if style_preset == "quiet_lowercase":
+        text_case = "lowercase"
+
     effective_title_preset = (title_font_size_preset or font_size_preset or "medium").lower()
     effective_title_case = title_text_case or text_case or "uppercase"
 
@@ -2704,7 +2724,9 @@ def generate_ass_file(
         effective_title_y_pct = float(title_y_percent)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
     else:
-        if streamer_preset == "split_top_cam":
+        if streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+            effective_title_y_pct = LAYOUT_DEFAULT_POSITIONS[streamer_preset]["title_y"]
+        elif streamer_preset == "split_top_cam":
             effective_title_y_pct = 3.5 if title_line_count >= 3 else 4.5
         elif target_aspect_ratio == "1:1":
             effective_title_y_pct = 11.5 if title_line_count >= 3 else (13.5 if title_line_count == 2 else 17.0)
@@ -2715,6 +2737,9 @@ def generate_ass_file(
         else:  # 9:16
             effective_title_y_pct = 12.0 if title_line_count >= 3 else (14.5 if title_line_count == 2 else 17.0)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
+
+    if not is_landscape:
+        title_y = clamp_title_top(title_y, safe_zone)
 
     # Subtitle Positioning:
     if is_landscape:
@@ -2733,7 +2758,9 @@ def generate_ass_file(
         if subtitle_y_percent is not None:
             sub_y = int(round(1920 * (1.0 - (float(subtitle_y_percent) / 100.0))))
         else:
-            if streamer_preset == "split_top_cam":
+            if streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+                sub_y = int(round(1920 * (1.0 - (LAYOUT_DEFAULT_POSITIONS[streamer_preset]["subtitle_y"] / 100.0))))
+            elif streamer_preset == "split_top_cam":
                 default_sub_pct = 18.0 if (target_aspect_ratio in ["9:16", "1:1"]) else (10.0 if target_aspect_ratio == "4:3" else 18.0)
                 sub_y = int(round(1920 * (1.0 - (default_sub_pct / 100.0))))
             else:
@@ -2745,6 +2772,24 @@ def generate_ass_file(
         else:
             min_safe_sub_y = content_bot + est_sub_h + 8
             sub_y = max(sub_y, min_safe_sub_y)
+
+    if not is_landscape:
+        sub_y = clamp_subtitle_y(sub_y, safe_zone, subtitle_position_mode == "center", est_sub_h)
+
+    # Caption animation mode. "highlight" = original behaviour (active word coloured + bounce).
+    #   single_word : one word at a time, subtle scale/fade-in      (dynamic_minimal)
+    #   pill        : active word sits on a solid coloured pill      (pill_box)
+    #   typewriter  : letters appear one by one, words keep their slot (typewriter)
+    #   static      : whole 1-3 word phrase, no per-word animation   (quiet_lowercase)
+    caption_mode = {
+        "dynamic_minimal": "single_word",
+        "pill_box": "pill",
+        "typewriter": "typewriter",
+        "quiet_lowercase": "static",
+    }.get(style_preset, "highlight")
+    pill_color = "&H0000D6FF"   # #FFD600
+    pill_text_color = "&H00101010"
+    pill_bord = 12
 
     # Preset color schemes (ASS uses &HAABBGGRR in hex)
     if style_preset == "viral_pop":
@@ -2789,6 +2834,36 @@ def generate_ass_file(
         highlight_color = "&H0000B8FF"  # #FFB800 Warm Gold
         outline_w = 4.8
         shadow_w = 2.0
+    elif style_preset == "dynamic_minimal":
+        # 2026 "Dynamic Minimalism": heavy white text, black outline, no colour highlight
+        primary_color = "&H00FFFFFF"
+        outline_color = "&H00000000"
+        back_color = "&H00000000"
+        highlight_color = "&H00FFFFFF"
+        outline_w = 4.2
+        shadow_w = 2.4
+    elif style_preset == "pill_box":
+        primary_color = "&H00FFFFFF"
+        outline_color = "&H00000000"
+        back_color = "&H80000000"
+        highlight_color = pill_text_color
+        outline_w = 4.8
+        shadow_w = 2.0
+    elif style_preset == "typewriter":
+        primary_color = "&H00FFFFFF"
+        outline_color = "&H00111111"
+        back_color = "&H90000000"
+        highlight_color = "&H00FFFFFF"
+        outline_w = 4.4
+        shadow_w = 2.0
+    elif style_preset == "quiet_lowercase":
+        # soft butter-yellow, thin outline, light shadow, regular weight
+        primary_color = "&H00B8F1FF"
+        outline_color = "&H00201810"
+        back_color = "&H70000000"
+        highlight_color = "&H00B8F1FF"
+        outline_w = 2.4
+        shadow_w = 3.0
     else:  # clean_minimal or none
         primary_color = "&H00FFFFFF"
         outline_color = "&H00111111"
@@ -2808,6 +2883,8 @@ def generate_ass_file(
     # because forcing Bold: -1 causes libass to mismatch and fallback to Arial
     t_bold = 0 if any(k in eff_title_font.lower() for k in ["anton", "bebas", "impact"]) else -1
     s_bold = 0 if any(k in eff_sub_font.lower() for k in ["anton", "bebas", "impact"]) else -1
+    if style_preset == "quiet_lowercase":
+        s_bold = 0
 
     ass_header = f"""[Script Info]
 ScriptType: v4.00+
@@ -2972,6 +3049,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 c_end = c_start + 0.25
             num_words = len(chunk)
 
+            if caption_mode == "static":
+                # No per-word animation: the whole short phrase fades in once and stays until the next chunk
+                static_text = " ".join(item["word_text"] for item in chunk)
+                events.append(
+                    f"Dialogue: 0,{format_ass_timestamp(c_start)},{format_ass_timestamp(c_end)},SubStyle,,0,0,0,,"
+                    f"{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})\\fad(70,0)}}{static_text}"
+                )
+                continue
+
             last_word_end = chunk[-1]["end"]
             has_pause_tail = (c_end > last_word_end + 0.35)
 
@@ -3017,6 +3103,43 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 line_parts = []
                 for idx, item in enumerate(chunk):
                     w_txt = item["word_text"]
+                    if caption_mode == "single_word":
+                        # One word at a time: fade in while scaling 90% -> 100%
+                        if idx == active_idx:
+                            enter_ms = min(110, max(40, int(dur_ms * 0.5)))
+                            line_parts.append(
+                                rf"{{\fad(60,0)\fscx90\fscy90\t(0,{enter_ms},\fscx100\fscy100)}}" + w_txt
+                            )
+                        continue
+                    if caption_mode == "pill":
+                        if idx == active_idx:
+                            line_parts.append(
+                                r"{\c" + pill_text_color + r"\3c" + pill_color + rf"\bord{pill_bord}\shad0"
+                                rf"\fscx100\fscy100\t(0,{pop_ms},\fscx106\fscy106)}}" +
+                                w_txt +
+                                r"{\fscx100\fscy100\c" + primary_color + r"\3c" + outline_color +
+                                rf"\bord{outline_w}\shad{shadow_w}}}"
+                            )
+                        else:
+                            line_parts.append(w_txt)
+                        continue
+                    if caption_mode == "typewriter":
+                        if idx < active_idx:
+                            line_parts.append(w_txt)
+                        elif idx == active_idx:
+                            letters = list(w_txt)
+                            n_letters = max(1, len(letters))
+                            type_ms = min(int(dur_ms * 0.7), max(120, 45 * n_letters))
+                            step = type_ms / n_letters
+                            typed = []
+                            for li, ch in enumerate(letters):
+                                t0 = int(li * step)
+                                typed.append(rf"{{\alpha&HFF&\t({t0},{t0 + 1},\alpha&H00&)}}{ch}")
+                            line_parts.append("".join(typed))
+                        else:
+                            # not typed yet: invisible but keeps its slot so the line never shifts sideways
+                            line_parts.append(r"{\alpha&HFF&}" + w_txt)
+                        continue
                     if idx == active_idx:
                         # Bouncing pop effect animation matching studio preview (scale 1.0 -> 1.16 pop -> 1.08 settle)
                         bounce_tag = (
@@ -3191,7 +3314,8 @@ def detect_speaker_face_box(
     elif pos == "right":
         return {"found": True, "cx": 0.65, "cy": 0.35, "w": 0.25, "h": 0.25}
 
-    is_streamer = streamer_preset in ["split_top_cam", "pip_corner"]
+    from backend.video.multi_layouts import FACECAM_PRESETS
+    is_streamer = streamer_preset in FACECAM_PRESETS
     default_cx = 0.85 if is_streamer else 0.50
     default_cy = 0.78 if is_streamer else 0.35
     default_res = {"found": False, "cx": default_cx, "cy": default_cy, "w": 0.22, "h": 0.25}
@@ -3706,7 +3830,8 @@ def render_clip_to_mp4(
                 "On macOS, install it with 'brew install ffmpeg-full' and restart the backend."
             )
 
-    is_streamer = streamer_preset in ["pip_corner", "split_top_cam"]
+    from backend.video.multi_layouts import FACECAM_PRESETS
+    is_streamer = streamer_preset in FACECAM_PRESETS
     default_cx = 0.85 if is_streamer else 0.50
     default_cy = 0.78 if is_streamer else 0.35
     face_box = {"found": False, "cx": default_cx, "cy": default_cy, "w": 0.22, "h": 0.25}

@@ -5,6 +5,7 @@ import { useLanguage } from '../../locales';
 import type { CustomModelTestStatus } from '../../hooks/useAiModels';
 import { type AiProvider, providerEngineLabel } from '../../services/providerSettings';
 import { CliPanel, NineRouterPanel, ProviderPicker } from '../ai/AiEnginePanels';
+import type { DurationPref } from '../../types';
 
 export interface SourceInputTabProps {
   isActive: boolean;
@@ -71,8 +72,8 @@ export interface SourceInputTabProps {
   onResetCustomModelTest: () => void;
   onResetCustomEndpointScan: () => void;
   // Clip Parameters
-  durationPref: '15s' | '30s' | '60s' | 'auto';
-  setDurationPref: (pref: '15s' | '30s' | '60s' | 'auto') => void;
+  durationPref: DurationPref;
+  setDurationPref: (pref: DurationPref) => void;
   customPrompt: string;
   setCustomPrompt: (prompt: string) => void;
   targetClipCount: number;
@@ -1421,6 +1422,17 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       disabled={loading}
                     >
                       {t.form.dur60s}
+                    </button>
+                    <button
+                      type="button"
+                      className={`duration-btn ${durationPref === '90s' ? 'active' : ''}`}
+                      onClick={() => {
+                        setDurationPref('90s');
+                        localStorage.setItem('cheat_clip_duration_pref', '90s');
+                      }}
+                      disabled={loading}
+                    >
+                      {t.form.dur90s}
                     </button>
                     <button
                       type="button"

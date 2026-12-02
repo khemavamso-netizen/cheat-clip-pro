@@ -1,5 +1,8 @@
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
+
+# Layout presets that always render on the 9:16 canvas (two/three/four speakers, screen + speaker bubble)
+FULL_BLEED_LAYOUT_PRESETS = ("two_speaker", "three_speaker", "four_speaker", "screen_bubble")
 
 class RenderSettingsModel(BaseModel):
     aspect_ratio: str = "9:16"
@@ -52,9 +55,18 @@ class RenderSettingsModel(BaseModel):
     watermark_x: Optional[float] = 90.0
     watermark_y: Optional[float] = 8.0
     hardware_accel: Optional[str] = "auto"
+    # Platform UI safe zone for titles/captions: "off" | "tiktok" | "reels" | "shorts" | "universal"
+    safe_zone: Optional[str] = "off"
     # Multi-Segment Merged Highlight Video
     render_mode: Optional[str] = "separate"  # "separate" | "merged"
     compilation_title: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _force_portrait_for_full_bleed_layouts(self):
+        # The new podcast / screen-bubble layouts have their own geometry and ignore the aspect-ratio selector.
+        if self.streamer_preset in FULL_BLEED_LAYOUT_PRESETS:
+            self.aspect_ratio = "9:16"
+        return self
 
 class RenderBatchRequest(BaseModel):
     video_url: str

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import type { AnalyzeResponse, HistoryEntry, ViralClip } from '../types';
+import type { AnalyzeResponse, DurationPref, HistoryEntry, ViralClip } from '../types';
 import { formatSeconds, formatRelativeTime } from '../utils/formatUtils';
 
 interface UseHistoryOptions {
@@ -10,7 +10,7 @@ interface UseHistoryOptions {
   setGdriveUrl: (u: string) => void;
   setUploadedVideoInfo: (info: any) => void;
   setUploadedVideoFile: (file: File | null) => void;
-  setDurationPref: (d: '15s' | '30s' | '60s' | 'auto') => void;
+  setDurationPref: (d: DurationPref) => void;
   setClipCountMode: (m: 'auto' | 'custom') => void;
   setTargetClipCount: (c: number) => void;
   setSubtitlesSource: (s: 'youtube' | 'manual') => void;
@@ -207,7 +207,7 @@ export function useHistory({
           setUploadedVideoFile(null);
         }
 
-        setDurationPref((entry.duration_pref as '15s' | '30s' | '60s' | 'auto') || '30s');
+        setDurationPref((entry.duration_pref as DurationPref) || '30s');
 
         if (entry.range_suffix?.includes('_clips_auto')) {
           setClipCountMode('auto');

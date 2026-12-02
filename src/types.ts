@@ -38,7 +38,15 @@ export interface ViralClip {
   title_suggestion?: string;
   caption_suggestion?: string;
   hashtag_suggestion?: string;
+  /** How the clip opens in its first ~2 s (AI label, English enum code). */
+  hook_type?: HookType | '';
+  /** What kind of clip it is (AI label, English enum code). */
+  clip_format?: ClipFormat | '';
 }
+
+export type HookType = 'outcome_first' | 'expert_explainer' | 'contrarian' | 'specific_number' | 'imperative' | 'other';
+export type ClipFormat = 'hot_take' | 'reaction_moment' | 'micro_lesson' | 'story_moment' | 'highlight';
+export type DurationPref = '15s' | '30s' | '60s' | '90s' | 'auto';
 
 export interface AnalyzeResponse {
   video_id: string;
@@ -63,6 +71,10 @@ export type CaptionStyle =
   | 'electric_cyan' 
   | 'golden_aura' 
   | 'clean_minimal' 
+  | 'dynamic_minimal'
+  | 'pill_box'
+  | 'typewriter'
+  | 'quiet_lowercase'
   | 'none';
 export type CaptionFont = 
   | 'Outfit' 
@@ -77,7 +89,15 @@ export type CaptionFont =
 export type TitlePosition = 'auto' | 'safe_zone' | 'middle' | 'none';
 export type TitleDurationOption = 'entire' | '5s' | '10s';
 export type SubtitlePositionMode = 'bottom' | 'center';
-export type StreamerPreset = 'none' | 'split_top_cam' | 'pip_corner';
+export type StreamerPreset =
+  | 'none'
+  | 'split_top_cam'
+  | 'pip_corner'
+  | 'two_speaker'
+  | 'three_speaker'
+  | 'four_speaker'
+  | 'screen_bubble';
+export type SafeZoneOption = 'off' | 'tiktok' | 'reels' | 'shorts' | 'universal';
 export type FacecamPosition = 'auto' | 'bottom_right' | 'top_right' | 'bottom_left' | 'top_left' | 'center' | 'left' | 'right';
 export type FontSizeOption = 'small' | 'medium' | 'big' | 'custom';
 export type TextCaseOption = 'uppercase' | 'capitalize' | 'lowercase';
@@ -143,6 +163,8 @@ export interface RenderSettings {
   subtitleOffsetSeconds?: number;
   subtitlePositionMode?: SubtitlePositionMode;
   subtitleCenterYPercent?: number;
+  /** Keeps titles / captions out of the TikTok / Reels / Shorts UI bands (vertical margins only). */
+  safeZone?: SafeZoneOption;
   selectedClips: ViralClip[];
   // Background Music
   bgmEnabled?: boolean;

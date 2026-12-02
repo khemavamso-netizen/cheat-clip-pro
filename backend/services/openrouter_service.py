@@ -258,7 +258,9 @@ async def analyze_with_openrouter(
         '      "key_quotes": ["quote 1", "quote 2"],\n'
         '      "title_suggestion": "Alternative viral hook title",\n'
         '      "caption_suggestion": "Social media post caption",\n'
-        '      "hashtag_suggestion": "#hashtag1 #hashtag2"\n'
+        '      "hashtag_suggestion": "#hashtag1 #hashtag2",\n'
+        '      "hook_type": "outcome_first | expert_explainer | contrarian | specific_number | imperative | other",\n'
+        '      "clip_format": "hot_take | reaction_moment | micro_lesson | story_moment | highlight"\n'
         "    }\n"
         "  ]\n"
         "}"
