@@ -100,3 +100,40 @@ def write_proof(mp4_path: str, payload: Dict[str, Any]) -> Optional[str]:
         return str(out)
     except Exception:
         return None
+
+
+BY_VIDEO = Path(EXPORTS_DIR) / "by_video"
+
+
+def source_folder_name(title: Optional[str], video_id: Optional[str]) -> str:
+    """Folder name for one source video: its title (filesystem-safe) plus a short id so titles never collide."""
+    import re as _re
+    clean = _re.sub(r'[\\/*?:"<>|\x00-\x1f]+', "", str(title or "")).strip().strip(".")[:60].strip()
+    vid = _re.sub(r"[^A-Za-z0-9_-]", "", str(video_id or ""))[-24:]
+    if clean and vid:
+        return f"{clean} [{vid}]"
+    return clean or vid or "video"
+
+
+def file_into_folder(folder: str, *paths: Optional[str]) -> Optional[str]:
+    """Hard-links (or copies) rendered files into exports/by_video/<folder>/; returns that folder."""
+    import os
+    import shutil
+    if not folder:
+        return None
+    dest = BY_VIDEO / folder
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        for p in paths:
+            if not p or not os.path.exists(p):
+                continue
+            target = dest / Path(p).name
+            if target.exists():
+                continue
+            try:
+                os.link(p, target)
+            except OSError:
+                shutil.copy2(p, target)
+        return str(dest)
+    except Exception:
+        return None

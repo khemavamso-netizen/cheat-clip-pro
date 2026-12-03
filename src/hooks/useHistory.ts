@@ -66,7 +66,8 @@ export function useHistory({
   setToastMessage,
 }: UseHistoryOptions) {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [showHistory, setShowHistory] = useState(true);
+  // Projects list starts folded: the active project and its clips come first
+  const [showHistory, setShowHistory] = useState(false);
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 

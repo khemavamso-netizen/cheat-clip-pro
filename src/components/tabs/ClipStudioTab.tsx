@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { Wrench } from 'lucide-react';
 import type { AnalyzeResponse, ViralClip, BatchRenderProgress, SourcePrepProgress } from '../../types';
 import type { LaunchOverrides } from '../ClipStudioSection';
+import { sourceUrlFor } from '../../utils/sourceUrl';
 
 const ClipStudioSection = lazy(() =>
   import('../ClipStudioSection').then(m => ({ default: m.ClipStudioSection }))
@@ -37,7 +38,6 @@ export interface ClipStudioTabProps {
 export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
   isActive,
   result,
-  url,
   isLocalhost,
   isDevUnlocked,
   activeClip,
@@ -173,7 +173,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
           }
         >
           <ClipStudioSection
-            videoUrl={result.video_url || url}
+            videoUrl={result.video_url || sourceUrlFor(result)}
             videoId={result.video_id}
             allClips={result.clips}
             transcript={result.transcript || []}

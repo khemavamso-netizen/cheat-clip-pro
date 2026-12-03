@@ -192,6 +192,7 @@ export default function App() {
     uploadedVideoFile: form.uploadedVideoFile,
     uploadedVideoInfo: form.uploadedVideoInfo,
     setUploadedVideoInfo: form.setUploadedVideoInfo,
+    setUploadedVideoFile: form.setUploadedVideoFile,
     setIsUploadingVideo: form.setIsUploadingVideo,
     apiKey: form.apiKey,
     apiProvider: form.apiProvider,
@@ -534,6 +535,7 @@ export default function App() {
           onNavigateToClipper={handleNavigateToClipper}
           onDeselectActiveVideo={handleDeselectActiveVideo}
           onResetAdminStatus={handleResetAdminStatus}
+          renderRefreshKey={batchProgress?.overall_status}
         />
 
         {/* Tab 01: SOURCE INPUT SECTION */}

@@ -468,6 +468,10 @@ function getSavedStudioPreferences(): Partial<StudioPreferences> {
   }
 }
 
+/** Studio settings sections (each shows a few setting groups; see studio-section.css). */
+export type StudioSection = 'layout' | 'text' | 'effects' | 'audio' | 'brand' | 'export';
+const STUDIO_SECTIONS: StudioSection[] = ['layout', 'text', 'effects', 'audio', 'brand', 'export'];
+
 /** Second caption style used for the B version of each clip. */
 const AB_ALT_STYLE: Partial<Record<CaptionStyle, CaptionStyle>> = {
   viral_pop: 'beast_punch', beast_punch: 'viral_pop', cyber_violet: 'electric_cyan', fire_red: 'golden_aura',
@@ -567,6 +571,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
   const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
   const [abVariants, setAbVariants] = useState<boolean>(() => getSavedStudioPreferences().abVariants ?? false);
+  const [studioSection, setStudioSection] = useState<StudioSection>(() => {
+    try { return (localStorage.getItem('cheatclip_studio_section') as StudioSection) || 'layout'; } catch { return 'layout'; }
+  });
+  useEffect(() => { try { localStorage.setItem('cheatclip_studio_section', studioSection); } catch { /* ignore */ } }, [studioSection]);
   const [varyTemplates, setVaryTemplates] = useState<boolean>(() => getSavedStudioPreferences().varyTemplates ?? false);
   const [brollSource, setBrollSource] = useState<'library' | 'ai' | 'both'>(() => getSavedStudioPreferences().brollSource ?? 'library');
   const [aiKeywords, setAiKeywords] = useState<boolean>(() => getSavedStudioPreferences().aiKeywords ?? false);
@@ -2621,8 +2629,17 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
       {/* Main Studio Grid: Controls (Left) + Real Image Live Preview (Right) */}
       <div className="studio-workspace-grid">
-        {/* Left Column: Interactive Controls */}
-        <div className="studio-controls-pane">
+        {/* Left Column: Interactive Controls, split into sections so the settings are not one endless page */}
+        <div className="studio-controls-pane" data-section={studioSection}>
+          <nav className="studio-section-nav" role="tablist" aria-label={t.studio.sectionsLabel}>
+            {STUDIO_SECTIONS.map((sec) => (
+              <button key={sec} type="button" role="tab" aria-selected={studioSection === sec}
+                className={studioSection === sec ? 'is-active' : ''} onClick={() => setStudioSection(sec)}>
+                <span>{t.studio.sections[sec].title}</span>
+                <small>{t.studio.sections[sec].hint}</small>
+              </button>
+            ))}
+          </nav>
           {/* 1. Canvas & Inner Aspect Ratio */}
           <div className="studio-card-group group-canvas">
             <div className="group-header">

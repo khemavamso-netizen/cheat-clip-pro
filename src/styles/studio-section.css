@@ -1904,3 +1904,20 @@
 .post-chip.is-ok { background: #ecfdf3; color: #047857; }
 .post-claimed { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.7rem; color: var(--text-secondary); cursor: pointer; }
 .post-remove { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 0.9rem; }
+
+/* ---- Studio sections: one tab of settings at a time ---- */
+.studio-section-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; position: sticky; top: 0; z-index: 5;
+  background: var(--bg-main); padding: 0.35rem 0 0.6rem; }
+.studio-section-nav button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-surface); cursor: pointer; color: var(--text-primary); }
+.studio-section-nav button span { font-size: 0.82rem; font-weight: 650; }
+.studio-section-nav button small { font-size: 0.68rem; color: var(--text-muted); line-height: 1.25; }
+.studio-section-nav button.is-active { border-color: var(--primary); background: rgba(var(--primary-rgb), 0.07); box-shadow: 0 0 0 1px var(--primary) inset; }
+.studio-section-nav button.is-active span { color: var(--primary); }
+.studio-controls-pane[data-section="layout"] .studio-card-group:not(.group-canvas, .group-facecam, .group-safe-zone, .group-speakers) { display: none; }
+.studio-controls-pane[data-section="text"] .studio-card-group:not(.group-subtitles, .group-subfix, .group-title-banner, .group-hook-intro) { display: none; }
+.studio-controls-pane[data-section="effects"] .studio-card-group:not(.group-editing, .group-ai-effects) { display: none; }
+.studio-controls-pane[data-section="audio"] .studio-card-group:not(.group-bgm, .group-sfx, .group-audio-boost) { display: none; }
+.studio-controls-pane[data-section="brand"] .studio-card-group:not(.group-handle, .group-watermark, .group-finishing) { display: none; }
+.studio-controls-pane[data-section="export"] .studio-card-group:not(.group-filename, .group-batch-titles, .group-export-mode, .group-checklist, .group-hw) { display: none; }
+@media (max-width: 640px) { .studio-section-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

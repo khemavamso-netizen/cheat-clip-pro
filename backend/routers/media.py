@@ -473,6 +473,38 @@ async def broll_library_file(name: str):
     return FileResponse(str(path))
 
 
+@router.get("/api/projects")
+async def list_projects():
+    """Rendered output per source video (exports/by_video/<title> [<id>]/): one folder = one project."""
+    from backend.services.clip_registry import BY_VIDEO
+    out = []
+    if BY_VIDEO.exists():
+        for d in sorted(BY_VIDEO.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+            if not d.is_dir():
+                continue
+            files = []
+            for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+                if f.is_file() and f.suffix.lower() in (".mp4", ".jpg", ".json"):
+                    st = f.stat()
+                    files.append({"name": f.name, "size": st.st_size, "mtime": int(st.st_mtime),
+                                  "kind": {".mp4": "video", ".jpg": "cover", ".json": "proof"}[f.suffix.lower()],
+                                  "url": f"/api/project-file/{urllib.parse.quote(d.name)}/{urllib.parse.quote(f.name)}"})
+            m = re.search(r"\[([A-Za-z0-9_-]+)\]$", d.name)
+            out.append({"folder": d.name, "video_id": m.group(1) if m else None, "files": files,
+                        "videos": sum(1 for f in files if f["kind"] == "video")})
+    return {"projects": out}
+
+
+@router.get("/api/project-file/{folder}/{name}")
+async def project_file(folder: str, name: str):
+    from backend.services.clip_registry import BY_VIDEO
+    base = BY_VIDEO.resolve()
+    path = (BY_VIDEO / Path(folder).name / Path(name).name).resolve()
+    if base not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(str(path), filename=path.name)
+
+
 _CLIP_WORDS_CACHE: dict = {}
 _CLIP_WORDS_LOCK = asyncio.Lock()
 

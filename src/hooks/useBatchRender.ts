@@ -4,6 +4,7 @@ import { hasStoredCookies, getStoredCookies } from '../utils/cookieUtils';
 import { getActivePreset, uploadPresetLogo } from '../utils/campaignPresets';
 import { getSpeakerProfiles } from '../utils/speakerProfiles';
 import { getAiEngine } from '../services/providerSettings';
+import { sourceUrlFor } from '../utils/sourceUrl';
 import { applyWordFixes, getWordFixes } from '../utils/wordFixes';
 import { buildCaptionChunksForClip, buildCaptionChunksFromWords, type CaptionChunk } from '../services/captionUtils';
 
@@ -84,8 +85,6 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
 
 export function useBatchRender({
   result,
-  url,
-  sourceMode,
   uploadedVideoFile,
   loading,
   isCurrentVideoYouTube,
@@ -206,8 +205,12 @@ export function useBatchRender({
 
     // Server-only features (jump cuts, zoom, voice cleanup, montage, campaign CTA/logo) need the FFmpeg renderer.
     // A video opened straight from disk only exists in this browser, so it cannot move to the server.
+    // The local file belongs to an uploaded analysis only: a queued YouTube/TikTok link analysed while an
+    // upload is still selected in the form must render from its own source, not from that file.
+    const isUploadResult = result?.source_type === 'upload' || Boolean(result?.video_id?.startsWith('upload_'));
+    const localFile: File | null = isUploadResult ? uploadedVideoFile : null;
     const needsServer = serverOnlyFeatures(settings);
-    const browserOnlySource = sourceMode === 'upload' && Boolean(uploadedVideoFile);
+    const browserOnlySource = Boolean(localFile);
     const forceServer = needsServer.length > 0 && !browserOnlySource;
     if (needsServer.length > 0) {
       notify?.(forceServer
@@ -219,7 +222,7 @@ export function useBatchRender({
       settings.renderEngine === 'client' ||
       settings.hardwareAccel === 'browser_wasm' ||
       settings.hardwareAccel === 'client_gpu' ||
-      (sourceMode === 'upload' && Boolean(uploadedVideoFile))
+      Boolean(localFile)
     );
 
     if (isClientMode) {
@@ -233,10 +236,10 @@ export function useBatchRender({
         // Dipisah sebelum memotong klip agar queue hanya berfokus pada slicing & render.
         // =========================================================================
         const userCookies = getStoredCookies();
-        const targetUrl = result.video_url || (url.trim() ? url.trim() : `https://www.youtube.com/watch?v=${result.video_id}`);
+        const targetUrl = sourceUrlFor(result);
         let isMasterReady = false;
 
-        if (sourceMode === 'upload' && uploadedVideoFile) {
+        if (localFile) {
           setSourcePrepProgress({
             status: 'ready',
             progress_percent: 100,
@@ -446,8 +449,8 @@ export function useBatchRender({
 
           // Step 1: Slice clip segment from master source (instant local trim)
           let rawSourceUrl = '';
-          if (sourceMode === 'upload' && uploadedVideoFile) {
-            rawSourceUrl = URL.createObjectURL(uploadedVideoFile);
+          if (localFile) {
+            rawSourceUrl = URL.createObjectURL(localFile);
             setBatchProgress(prev => {
               if (!prev) return prev;
               return {
@@ -588,7 +591,7 @@ export function useBatchRender({
 
           // Frame THIS clip on its own speaker (server multi-frame detection on the clip file), unless the
           // user set a manual crop. Falls back to the Studio preview's box.
-          const clipIsOwnFile = !(sourceMode === 'upload' && uploadedVideoFile) && rawSourceUrl.includes('_raw');
+          const clipIsOwnFile = !localFile && rawSourceUrl.includes('_raw');
           const clipFaceBox = (settings.cropXPercent == null && clipIsOwnFile)
             ? (await fetchClipFaceBox(rawSourceUrl, settings.facecamPosition || 'auto', settings.streamerPreset || 'none', settings.autoSplit !== false, Boolean(settings.speakerBadges))) ?? settings.faceBox
             : settings.faceBox;
@@ -599,7 +602,7 @@ export function useBatchRender({
 
           if (useWebCodecsGpu) {
             try {
-              const isPreTrimmed = !(sourceMode === 'upload' && uploadedVideoFile);
+              const isPreTrimmed = !localFile;
               // Prefer real acoustic word timings (Whisper on the clip audio, same as the server renderer).
               // Fall back to estimating from subtitle lines only if that is unavailable.
               let clipChunks = settings.subtitlesEnabled
@@ -689,8 +692,8 @@ export function useBatchRender({
               // Graceful fallback to WASM engine
               blob = await renderClipClientSide({
                 videoSourceUrl: rawSourceUrl,
-                startTime: (sourceMode === 'upload' && uploadedVideoFile) ? clip.start_time : undefined,
-                endTime: (sourceMode === 'upload' && uploadedVideoFile) ? clip.end_time : undefined,
+                startTime: localFile ? clip.start_time : undefined,
+                endTime: localFile ? clip.end_time : undefined,
                 aspectRatio: settings.aspectRatio as any,
                 backgroundStyle: settings.backgroundStyle as any,
                 streamerPreset: settings.streamerPreset,
@@ -726,8 +729,8 @@ export function useBatchRender({
           } else {
             blob = await renderClipClientSide({
               videoSourceUrl: rawSourceUrl,
-              startTime: (sourceMode === 'upload' && uploadedVideoFile) ? clip.start_time : undefined,
-              endTime: (sourceMode === 'upload' && uploadedVideoFile) ? clip.end_time : undefined,
+              startTime: localFile ? clip.start_time : undefined,
+              endTime: localFile ? clip.end_time : undefined,
               aspectRatio: settings.aspectRatio as any,
               backgroundStyle: settings.backgroundStyle as any,
               streamerPreset: settings.streamerPreset,
@@ -814,7 +817,7 @@ export function useBatchRender({
         if (clientRenderCancelledRef.current) return;
 
         // If video is available on the server (not an unsynced local upload), seamlessly fall back to server-side render
-        if (!(sourceMode === 'upload' && Boolean(uploadedVideoFile))) {
+        if (!Boolean(localFile)) {
           console.warn('[Render Engine] Client rendering encountered error, falling back to server-side render...');
           try {
             await handleStartBatchRender({
@@ -859,12 +862,9 @@ export function useBatchRender({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          video_url: (result.video_url && !result.video_url.startsWith('blob:'))
-            ? result.video_url
-            : (result.video_id?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(result.video_id ?? ''))
-              ? `/api/video/${result.video_id}`
-              : url || `https://www.youtube.com/watch?v=${result.video_id}`,
+          video_url: sourceUrlFor(result),
           video_id: result.video_id,
+          source_title: result.title || undefined,
           clips: settings.selectedClips,
           cookies: userCookies || undefined,
           settings: {

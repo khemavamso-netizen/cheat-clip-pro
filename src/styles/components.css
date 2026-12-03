@@ -462,3 +462,21 @@
    LANGUAGE SWITCHER (Migrated to LanguageSwitcher.module.css)
    -------------------------------------------------------------------------- */
 
+
+/* Active project folder (rendered output of this source only) */
+.project-folder { position: relative; display: inline-flex; }
+.project-folder-btn { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.74rem; font-weight: 600; padding: 0.25rem 0.6rem;
+  border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-secondary); cursor: pointer; }
+.project-folder-btn:hover { border-color: var(--primary); color: var(--primary); }
+.project-folder-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 60; width: min(420px, 86vw); max-height: 360px; overflow: auto;
+  padding: 0.75rem; border-radius: 12px; background: #fff; border: 1px solid var(--border-color); box-shadow: 0 14px 36px rgba(16, 24, 40, 0.16);
+  display: flex; flex-direction: column; gap: 0.4rem; }
+.project-folder-pop b { font-size: 0.85rem; color: var(--text-primary); }
+.project-folder-pop p { margin: 0; font-size: 0.76rem; color: var(--text-muted); line-height: 1.45; }
+.project-folder-path { font-family: var(--font-mono); font-size: 0.68rem; color: var(--text-muted); word-break: break-all; }
+.project-folder-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.project-folder-pop li { display: flex; align-items: center; gap: 0.45rem; font-size: 0.76rem; }
+.project-folder-pop li a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.project-folder-pop li small { color: var(--text-muted); }
+.pf-kind { font-size: 0.64rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--bg-surface-hover); color: var(--text-secondary); }
+.pf-video { background: rgba(var(--primary-rgb), 0.1); color: var(--primary); }

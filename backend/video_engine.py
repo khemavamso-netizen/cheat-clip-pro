@@ -1063,7 +1063,10 @@ def download_clip_segment(
         clean_url = f"https://www.youtube.com/watch?v={yt_audio_match.group(1)}"
         logger.info(f"Resolved cached audio reference '{clean_raw}' back to genuine YouTube stream: {clean_url}")
     elif is_yt:
-        clean_url = clean_raw if clean_raw.startswith("http") else f"https://www.youtube.com/watch?v={clean_raw}"
+        # A pasted link without scheme ("youtube.com/watch?v=..", "youtu.be/..") is a URL, not a video id
+        clean_url = clean_raw if clean_raw.startswith("http") else (
+            f"https://{clean_raw.lstrip('/')}" if re.search(r'(?:youtube\.com|youtu\.be)/', clean_raw)
+            else f"https://www.youtube.com/watch?v={clean_raw}")
     elif tw_audio_match or is_tw:
         tw_info = extract_twitch_info(clean_raw)
         clean_url = get_twitch_canonical_url(tw_info) if tw_info else clean_raw
@@ -1684,7 +1687,10 @@ def download_full_raw_video(
         clean_url = f"https://www.youtube.com/watch?v={yt_audio_match.group(1)}"
         logger.info(f"Resolved cached audio reference '{clean_raw}' back to genuine YouTube stream: {clean_url}")
     elif is_yt:
-        clean_url = clean_raw if clean_raw.startswith("http") else f"https://www.youtube.com/watch?v={clean_raw}"
+        # A pasted link without scheme ("youtube.com/watch?v=..", "youtu.be/..") is a URL, not a video id
+        clean_url = clean_raw if clean_raw.startswith("http") else (
+            f"https://{clean_raw.lstrip('/')}" if re.search(r'(?:youtube\.com|youtu\.be)/', clean_raw)
+            else f"https://www.youtube.com/watch?v={clean_raw}")
     elif tw_audio_match or is_tw:
         tw_info = extract_twitch_info(clean_raw)
         clean_url = get_twitch_canonical_url(tw_info) if tw_info else clean_raw

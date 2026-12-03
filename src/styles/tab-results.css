@@ -922,3 +922,22 @@ label[for="manual-subtitle-file"]:hover {
 .compile-group small { font-size: 0.7rem; color: var(--text-muted); }
 
 .platform-post-note { margin: 0; font-size: 0.72rem; color: #92400e; background: #fff8eb; border: 1px solid #f5d9a8; border-radius: 8px; padding: 0.35rem 0.55rem; }
+
+/* Clips tab: fold the secondary panels so the clip list comes first */
+.clips-fold { border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-surface); }
+.clips-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; padding: 0.7rem 0.9rem; }
+.clips-fold > summary::-webkit-details-marker { display: none; }
+.clips-fold > summary::after { content: "▾"; margin-left: auto; color: var(--text-muted); transition: transform .15s; }
+.clips-fold[open] > summary::after { transform: rotate(180deg); }
+.clips-fold > summary span { font-weight: 650; font-size: 0.88rem; color: var(--text-primary); }
+.clips-fold > summary small { font-size: 0.74rem; color: var(--text-muted); }
+.clips-fold-body { display: flex; flex-direction: column; gap: 0.75rem; padding: 0 0.9rem 0.9rem; }
+.clips-auto-fold { border-color: rgba(var(--primary-rgb), 0.35); background: rgba(var(--primary-rgb), 0.035); }
+
+/* Sticky "N clips selected -> Edit in Studio" bar */
+.clips-next-bar { position: sticky; bottom: 12px; z-index: 40; order: 99; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+  padding: 0.6rem 0.75rem 0.6rem 1rem; border-radius: 14px; background: #ffffff; border: 1px solid var(--border-color);
+  box-shadow: 0 10px 30px rgba(16, 24, 40, 0.14); }
+.clips-next-count { font-size: 0.85rem; font-weight: 600; color: var(--text-primary); margin-right: auto; }
+.clips-next-go { padding: 0.5rem 1rem; font-size: 0.85rem; }
+.clips-next-go:disabled { opacity: 0.5; cursor: not-allowed; }

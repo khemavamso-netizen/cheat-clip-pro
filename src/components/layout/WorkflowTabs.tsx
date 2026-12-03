@@ -1,6 +1,8 @@
 import React from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, FileVideo, Film, Lock, RefreshCw, Scissors, Unlock } from 'lucide-react';
 import type { AnalyzeResponse } from '../../types';
+import ProjectFolder from '../ProjectFolder';
+import { useLanguage } from '../../locales';
 
 interface WorkflowTabsProps {
   workflowTab: 'source' | 'clips' | 'clipper';
@@ -15,6 +17,8 @@ interface WorkflowTabsProps {
   onNavigateToClipper: () => void;
   onDeselectActiveVideo: () => void;
   onResetAdminStatus: () => void;
+  /** Changes when a render batch finishes, so the project folder refreshes. */
+  renderRefreshKey?: unknown;
 }
 
 export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
@@ -30,7 +34,9 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
   onNavigateToClipper,
   onDeselectActiveVideo,
   onResetAdminStatus,
+  renderRefreshKey,
 }) => {
+  const { t } = useLanguage();
   return (
     <>
       {/* Tester / Dev Mode Active Banner in Deployment */}
@@ -188,9 +194,10 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
       {result && (
         <div className="active-video-banner">
           <div className="active-video-info">
-            <span className="studio-tab-preview-title">Active video:</span>
+            <span className="studio-tab-preview-title">{t.project.active}</span>
             <span className="studio-tab-preview-name">{result.title}</span>
-            <span className="studio-tab-preview-count">{result.clips?.length || 0} klip tersedia</span>
+            <span className="studio-tab-preview-count">{t.project.clipsAvailable(result.clips?.length || 0)}</span>
+            <ProjectFolder videoId={result.video_id} labels={t.project.folder} refreshKey={renderRefreshKey} />
           </div>
           <div className="active-video-actions">
             {/* If on Tab 01 (Source): Show 02 -> and 03 -> */}

@@ -303,6 +303,18 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
 
   return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', width: '100%' }}>
+            {result && (result.clips || []).length > 0 && (
+              <div className="clips-next-bar" role="region" aria-label={t.results.nextBarLabel}>
+                <span className="clips-next-count">{t.results.nextBarCount((result?.clips || []).filter(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]).length, (result.clips || []).length)}</span>
+                <button type="button" className="pill-btn" onClick={() => toggleAllMarkedClips()}>
+                  {(result.clips || []).every(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]) ? t.results.unmarkAllClips : t.results.markAllClips}
+                </button>
+                <button type="button" className="glowing-btn clips-next-go" disabled={(result?.clips || []).filter(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]).length === 0}
+                  onClick={() => setWorkflowTab('clipper')}>
+                  {t.results.nextBarGo} →
+                </button>
+              </div>
+            )}
 
             {/* Top-level Previously Analyzed Videos (History) Panel */}
             {history.length > 0 && (
@@ -1327,6 +1339,13 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 500 }}>{t.results.sortLabel(sortBy.toUpperCase())}</span>
                       </div>
 
+                      {/* Make videos automatically: ready-to-post, highlight reel, cross-video compilation */}
+                      <details className="clips-fold clips-auto-fold">
+                        <summary>
+                          <span>⚡ {t.results.autoFoldTitle}</span>
+                          <small>{t.results.autoFoldHint}</small>
+                        </summary>
+                        <div className="clips-fold-body">
                       {onAutoFinish && (
                         <AutoFinishBar
                           totalClips={(result.clips || []).length}
@@ -1345,42 +1364,8 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         />
                       )}
 
-                      {/* Analysis Metadata Info Bar */}
-                      <div style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '1rem',
-                        padding: '0.6rem 1rem',
-                        borderRadius: 'var(--radius)',
-                        background: 'var(--bg-input)',
-                        border: '1px solid var(--border-color)',
-                        fontSize: '0.8rem',
-                        color: 'var(--text-secondary)',
-                        flexWrap: 'wrap'
-                      }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                          <Bot size={15} color="var(--primary)" />
-                          <span>{t.results.aiModelBadge}</span>
-                          <strong style={{ color: 'var(--primary)', fontWeight: 600 }}>
-                            {result.model || selectedModel}
-                          </strong>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                          <FileText size={14} />
-                          <span>{t.results.generatedClipsBadge}</span>
-                          <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                            {(result.clips || []).length}
-                          </strong>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                          <Bookmark size={14} color="var(--secondary)" />
-                          <span>{t.results.markedClipsBadge}</span>
-                          <strong style={{ color: 'var(--secondary)', fontWeight: 600 }}>
-                            {(result.clips || []).filter(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]).length}
-                          </strong>
-                        </div>
-                      </div>
+                      </details>
 
                       {/* Search & Filter Controls */}
                       <div className="filter-controls-bar">
@@ -1416,6 +1401,50 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                           <option value="duration">{t.results.sortDuration}</option>
                           <option value="marked">{t.results.sortMarked}</option>
                         </select>
+                      </div>
+
+                      {/* Tools & export (AI model info, copy timestamps, JSON / SRT) */}
+                      <details className="clips-fold clips-tools-fold">
+                        <summary>
+                          <span>🧰 {t.results.toolsFoldTitle}</span>
+                          <small>{t.results.toolsFoldHint}</small>
+                        </summary>
+                        <div className="clips-fold-body">
+                      {/* Analysis Metadata Info Bar */}
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '1rem',
+                        padding: '0.6rem 1rem',
+                        borderRadius: 'var(--radius)',
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border-color)',
+                        fontSize: '0.8rem',
+                        color: 'var(--text-secondary)',
+                        flexWrap: 'wrap'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                          <Bot size={15} color="var(--primary)" />
+                          <span>{t.results.aiModelBadge}</span>
+                          <strong style={{ color: 'var(--primary)', fontWeight: 600 }}>
+                            {result.model || selectedModel}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                          <FileText size={14} />
+                          <span>{t.results.generatedClipsBadge}</span>
+                          <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                            {(result.clips || []).length}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                          <Bookmark size={14} color="var(--secondary)" />
+                          <span>{t.results.markedClipsBadge}</span>
+                          <strong style={{ color: 'var(--secondary)', fontWeight: 600 }}>
+                            {(result.clips || []).filter(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]).length}
+                          </strong>
+                        </div>
                       </div>
 
                       {/* Stats and Exports */}
@@ -1488,6 +1517,8 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                           )}
                         </div>
                       </div>
+                        </div>
+                      </details>
                     </div>
 
                     <div className="clips-list" style={{ maxHeight: 'none', flex: 1 }}>

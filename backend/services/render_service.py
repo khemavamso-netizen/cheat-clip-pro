@@ -697,6 +697,7 @@ async def render_single_batch_clip(
             logger.warning(f"Clip registry / proof skipped: {reg_err}")
 
         # Cover image: the most expressive frame of the render + the title
+        cover_path = None
         if bool(getattr(settings, "auto_cover", False)):
             try:
                 from backend.video.finishing import make_cover
@@ -709,8 +710,18 @@ async def render_single_batch_clip(
                                                 display_title or "", duration_sec, YUNET_MODEL_PATH, prefer, get_font)
                 if cover:
                     clip_status["cover_url"] = f"/api/download-rendered/{cover_name}"
+                    cover_path = cover
             except Exception as cover_err:
                 logger.warning(f"Cover generation skipped: {cover_err}")
+
+        # File the clip (and its cover / proof) into exports/by_video/<source>/ so several sources never mix
+        folder = (RENDER_BATCHES.get(batch_id) or {}).get("source_folder")
+        if folder:
+            from backend.services.clip_registry import file_into_folder
+            proof_file = str(EXPORTS_DIR / clip_status["proof_url"].split("/")[-1]) if clip_status.get("proof_url") else None
+            filed = await asyncio.to_thread(file_into_folder, folder, out_path, cover_path, proof_file)
+            if filed:
+                clip_status["folder"] = folder
 
     except Exception as e:
         if is_batch_cancelled(batch_id):
@@ -784,12 +795,14 @@ def update_batch_summary_and_zip(batch_id: str, settings: RenderSettingsModel):
                         count = title_counts.get(formatted_name, 0)
                         title_counts[formatted_name] = count + 1
                         arc_name = f"{formatted_name}.mp4" if count == 0 else f"{formatted_name} ({count}).mp4"
+                        if batch.get("source_folder"):
+                            arc_name = f"{batch['source_folder']}/{arc_name}"
                         zipf.write(fpath, arcname=arc_name)
                         proof_url = c.get("proof_url")
                         if proof_url:
                             ppath = EXPORTS_DIR / proof_url.split("/")[-1]
                             if ppath.exists():
-                                zipf.write(ppath, arcname="proof/" + arc_name[:-4] + ".json")
+                                zipf.write(ppath, arcname=str(Path(arc_name).parent / "proof" / (Path(arc_name).stem + ".json")).lstrip("./"))
                         cover_url = c.get("cover_url")
                         if cover_url:
                             cpath = EXPORTS_DIR / cover_url.split("/")[-1]

@@ -178,3 +178,5 @@
 
 .ai-spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.lq-file-btn { cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; }

@@ -23,6 +23,7 @@ interface UseVideoAnalysisOptions {
   twitchUrl: string;
   uploadedVideoFile: File | null;
   uploadedVideoInfo: any;
+  setUploadedVideoFile?: (file: File | null) => void;
   setUploadedVideoInfo: (info: any) => void;
   setIsUploadingVideo: (isUploading: boolean) => void;
   apiKey: string;
@@ -57,6 +58,8 @@ interface UseVideoAnalysisOptions {
 export interface AnalyzeOverrides {
   url?: string;
   customPrompt?: string;
+  /** Queued local video file: analysed (and rendered) as the current upload. */
+  uploadFile?: File;
 }
 
 export function useVideoAnalysis({
@@ -67,6 +70,7 @@ export function useVideoAnalysis({
   twitchUrl,
   uploadedVideoFile,
   uploadedVideoInfo,
+  setUploadedVideoFile,
   setUploadedVideoInfo,
   setIsUploadingVideo,
   apiKey,
@@ -177,9 +181,19 @@ export function useVideoAnalysis({
     if (e) e.preventDefault();
     // Queue runs pass their own link / focus prompt; the form's values are used otherwise.
     const queueUrl = overrides?.url?.trim() || '';
-    const effSourceMode: typeof sourceMode = queueUrl
-      ? (isGoogleDriveUrl(queueUrl) ? 'gdrive' : /twitch\.tv/i.test(queueUrl) ? 'twitch' : 'youtube')
-      : sourceMode;
+    const queueFile = overrides?.uploadFile || null;
+    const effSourceMode: typeof sourceMode = queueFile
+      ? 'upload'
+      : queueUrl
+        ? (isGoogleDriveUrl(queueUrl) ? 'gdrive' : /twitch\.tv/i.test(queueUrl) ? 'twitch' : 'youtube')
+        : sourceMode;
+    const effUploadFile: File | null = queueFile || uploadedVideoFile;
+    const effUploadInfo = queueFile ? null : uploadedVideoInfo;
+    if (queueFile) {
+      // the queued file becomes the current upload, so the preview and the render use it
+      setUploadedVideoFile?.(queueFile);
+      setUploadedVideoInfo(null);
+    }
     const effCustomPrompt = overrides?.customPrompt !== undefined ? overrides.customPrompt : customPrompt;
     // Queue links keep the AI-transcription choice; manual subtitles only belong to the single form video
     const effSubtitlesSource: typeof subtitlesSource = queueUrl && subtitlesSource === 'manual' ? 'youtube' : subtitlesSource;
@@ -190,7 +204,7 @@ export function useVideoAnalysis({
     analyzeRunIdRef.current += 1;
 
     if (effSourceMode === 'upload') {
-      if (!uploadedVideoFile && !uploadedVideoInfo) {
+      if (!effUploadFile && !effUploadInfo) {
         setError(t.errors.chooseVideoFilePrompt);
         return;
       }
@@ -281,7 +295,7 @@ export function useVideoAnalysis({
 
     let targetAnalyzeUrl = effSourceMode === 'gdrive' ? effGdriveUrl.trim() : (effSourceMode === 'twitch' ? (effTwitchUrl.trim() || effUrl.trim()) : effUrl.trim());
     let videoId = extractVideoId(targetAnalyzeUrl);
-    let currentVideoInfo = uploadedVideoInfo;
+    let currentVideoInfo = effUploadInfo;
 
     if (effSourceMode === 'upload') {
       setLoading(true);
@@ -294,14 +308,14 @@ export function useVideoAnalysis({
       setOverallProgress(5);
       setActiveProcessingModel(effectiveModel);
 
-      if (!currentVideoInfo && uploadedVideoFile) {
+      if (!currentVideoInfo && effUploadFile) {
         setIsUploadingVideo(true);
         setLoadingDetails(t.form.uploadingVideo);
         setAiStage('Extracting Audio for AI');
-        setAiDetail(`Extracting lightweight audio track in browser from ${uploadedVideoFile.name}...`);
+        setAiDetail(`Extracting lightweight audio track in browser from ${effUploadFile.name}...`);
 
         try {
-          const { audioFile, metadata } = await extractAudioFromVideoClient(uploadedVideoFile, (stage) => {
+          const { audioFile, metadata } = await extractAudioFromVideoClient(effUploadFile, (stage) => {
             setAiDetail(stage);
           });
 
@@ -344,13 +358,13 @@ export function useVideoAnalysis({
             formData.append('client_duration', String(metadata.duration || 0));
             formData.append('client_width', String(metadata.width || 1920));
             formData.append('client_height', String(metadata.height || 1080));
-            formData.append('original_filename', uploadedVideoFile.name);
+            formData.append('original_filename', effUploadFile.name);
             xhr.send(formData);
           });
 
           currentVideoInfo = {
             videoId: upData.video_id,
-            filename: uploadedVideoFile.name,
+            filename: effUploadFile.name,
             savedName: upData.saved_name,
             duration: upData.duration || metadata.duration,
             videoUrl: metadata.objectUrl,

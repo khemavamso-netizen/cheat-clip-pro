@@ -117,6 +117,7 @@ class RenderSettingsModel(BaseModel):
 class RenderBatchRequest(BaseModel):
     video_url: str
     video_id: str
+    source_title: Optional[str] = None   # title of the analysed video: renders are filed per source folder
     clips: List[Dict[str, Any]]
     settings: RenderSettingsModel
     transcript: Optional[List[Dict[str, Any]]] = None

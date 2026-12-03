@@ -11,6 +11,8 @@ export interface QueueItem {
   status: QueueItemStatus;
   message?: string;
   clips?: number;
+  /** Local video file (the File itself lives in memory only; after a reload it has to be added again). */
+  fileName?: string;
 }
 
 const STORAGE_KEY = 'cheat_clip_link_queue';
@@ -43,8 +45,11 @@ function load(): QueueItem[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
     // A queue interrupted by a reload resumes from its unfinished items.
+    // Local files do not survive a reload (the browser keeps no handle to them).
     return Array.isArray(parsed)
-      ? parsed.map((it: QueueItem) => (it.status === 'running' || it.status === 'rendering' ? { ...it, status: 'pending' as const } : it))
+      ? parsed.map((it: QueueItem) => (it.fileName && it.status !== 'done'
+        ? { ...it, status: 'error' as const, message: 'file-lost' }
+        : it.status === 'running' || it.status === 'rendering' ? { ...it, status: 'pending' as const } : it))
       : [];
   } catch {
     return [];
@@ -78,6 +83,7 @@ export function useLinkQueue({ analyze, lastAnalyzeOkRef, errorRef, clipCountRef
     cancelRef.current = cancel;
   });
   const [items, setItems] = useState<QueueItem[]>(load);
+  const filesRef = useRef(new Map<string, File>());
   const [running, setRunning] = useState(false);
   const stopRef = useRef(false);
   const itemsRef = useRef(items);
@@ -103,7 +109,19 @@ export function useLinkQueue({ analyze, lastAnalyzeOkRef, errorRef, clipCountRef
     return { added: parsed.length, invalid };
   }, []);
 
-  const remove = useCallback((id: string) => setItems((list) => list.filter((i) => i.id !== id)), []);
+  /** Adds local video files (each analysed and rendered like a link). */
+  const addFiles = useCallback((files: File[], prompt = '') => {
+    const fresh = files.filter((f) => f.type.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(f.name))
+      .map((f, n) => {
+        const id = `qf_${Date.now().toString(36)}_${n}`;
+        filesRef.current.set(id, f);
+        return { id, url: `file://${f.name}`, fileName: f.name, prompt, status: 'pending' as const };
+      });
+    setItems((list) => [...list, ...fresh]);
+    return fresh.length;
+  }, []);
+
+  const remove = useCallback((id: string) => { filesRef.current.delete(id); setItems((list) => list.filter((i) => i.id !== id)); }, []);
   const clearFinished = useCallback(() => setItems((list) => list.filter((i) => i.status === 'pending' || i.status === 'running')), []);
   const retry = useCallback((id: string) => patch(id, { status: 'pending', message: undefined }), [patch]);
 
@@ -128,9 +146,17 @@ export function useLinkQueue({ analyze, lastAnalyzeOkRef, errorRef, clipCountRef
         if (stopRef.current) break;
         const next = itemsRef.current.find((i) => i.status === 'pending');
         if (!next) break;
+        const file = next.fileName ? filesRef.current.get(next.id) : undefined;
+        if (next.fileName && !file) {
+          patch(next.id, { status: 'error', message: 'file-lost' });
+          continue;
+        }
         patch(next.id, { status: 'running', message: undefined });
         errorRef.current = null;
-        await analyzeRef.current(undefined, { url: next.url, ...(next.prompt ? { customPrompt: next.prompt } : {}) });
+        await analyzeRef.current(undefined, {
+          ...(file ? { uploadFile: file } : { url: next.url }),
+          ...(next.prompt ? { customPrompt: next.prompt } : {}),
+        });
         // let React flush the result/error state into the refs
         await sleep(300);
         if (!lastAnalyzeOkRef.current) {
@@ -156,5 +182,5 @@ export function useLinkQueue({ analyze, lastAnalyzeOkRef, errorRef, clipCountRef
     cancelRef.current?.();
   }, []);
 
-  return { items, running, addFromText, remove, clearFinished, retry, start, stop };
+  return { items, running, addFromText, addFiles, remove, clearFinished, retry, start, stop };
 }

@@ -191,6 +191,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
   const { t } = useLanguage();
   const [isManualCustomModel, setIsManualCustomModel] = React.useState(false);
   const [hasScannedCustomModels, setHasScannedCustomModels] = React.useState(false);
+  const [queueFilesNote, setQueueFilesNote] = React.useState("");
 
   const customActionBtnStyle: React.CSSProperties = {
     background: 'rgba(255, 255, 255, 0.05)',
@@ -736,9 +737,19 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   type="file"
                   ref={videoFileInputRef}
                   accept="video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v"
+                  multiple
                   style={{ display: 'none' }}
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
+                    const picked = Array.from(e.target.files || []);
+                    if (picked.length > 1 && linkQueue) {
+                      // several files: queue them all (analysed and rendered one after another)
+                      const n = linkQueue.addFiles(picked);
+                      setError(null);
+                      setQueueFilesNote(t.linkQueue.filesQueued(n));
+                      e.target.value = '';
+                      return;
+                    }
+                    const file = picked[0];
                     if (file) {
                       setUploadedVideoFile(file);
                       setUploadedVideoInfo(null);
@@ -757,7 +768,12 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                     onDrop={(e) => {
                       e.preventDefault();
                       setIsDragOverVideo(false);
-                      const file = e.dataTransfer.files?.[0];
+                      const dropped = Array.from(e.dataTransfer.files || []);
+                      if (dropped.length > 1 && linkQueue) {
+                        setQueueFilesNote(t.linkQueue.filesQueued(linkQueue.addFiles(dropped)));
+                        return;
+                      }
+                      const file = dropped[0];
                       if (file) {
                         setUploadedVideoFile(file);
                         setUploadedVideoInfo(null);
@@ -936,6 +952,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
               </div>
             )}
 
+            {queueFilesNote && <p className="link-queue-note" style={{ margin: 0 }}>{queueFilesNote}</p>}
             {linkQueue && <LinkQueuePanel queue={linkQueue} busy={loading} />}
 
             <div className="form-settings-grid">

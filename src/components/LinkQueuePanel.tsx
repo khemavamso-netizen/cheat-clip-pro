@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ListPlus, Play, RotateCcw, Square, Trash2, X } from 'lucide-react';
+import { ChevronDown, FileVideo, ListPlus, Play, RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../locales';
 import type { QueueItem, QueueItemStatus } from '../hooks/useLinkQueue';
 import { AutoFinishToggle } from './AutoFinishBar';
@@ -8,6 +8,7 @@ export interface LinkQueueApi {
   items: QueueItem[];
   running: boolean;
   addFromText: (text: string) => { added: number; invalid: string[] };
+  addFiles: (files: File[], prompt?: string) => number;
   remove: (id: string) => void;
   clearFinished: () => void;
   retry: (id: string) => void;
@@ -82,6 +83,15 @@ export const LinkQueuePanel: React.FC<{ queue: LinkQueueApi; busy: boolean }> = 
             <button type="button" className="ai-btn" onClick={add} disabled={!text.trim()}>
               <ListPlus size={14} /> {q.add}
             </button>
+            <label className="ai-btn lq-file-btn">
+              <FileVideo size={14} /> {q.addFiles}
+              <input type="file" multiple accept="video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v" style={{ display: 'none' }}
+                onChange={(e) => {
+                  const n = queue.addFiles(Array.from(e.target.files || []));
+                  setNote(n ? '' : q.nothingAdded);
+                  e.target.value = '';
+                }} />
+            </label>
             {note && <span className="link-queue-note">{note}</span>}
           </div>
 
@@ -92,9 +102,9 @@ export const LinkQueuePanel: React.FC<{ queue: LinkQueueApi; busy: boolean }> = 
                   <li key={it.id} className={`link-queue-item ${STATUS_CLASS[it.status]}`}>
                     <span className="lq-dot" />
                     <div className="lq-main">
-                      <span className="lq-url" title={it.url}>{shortLink(it.url)}</span>
+                      <span className="lq-url" title={it.fileName || it.url}>{it.fileName ? `🎞️ ${it.fileName}` : shortLink(it.url)}</span>
                       {it.prompt && <span className="lq-prompt">“{it.prompt}”</span>}
-                      {it.message && <span className="lq-msg">{it.message}</span>}
+                      {it.message && <span className="lq-msg">{it.message === 'file-lost' ? q.fileLost : it.message}</span>}
                     </div>
                     <span className="lq-status">
                       {q.status[it.status]}{it.status === 'done' && typeof it.clips === 'number' ? ` · ${q.clips(it.clips)}` : ''}

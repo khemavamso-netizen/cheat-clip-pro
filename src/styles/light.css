@@ -111,3 +111,21 @@ input::placeholder, textarea::placeholder { color: #9aa1ae; }
 .quote-item { color: var(--text-secondary) !important; }
 .suggestion-value { color: var(--text-primary) !important; }
 .clip-suggestions { background: var(--bg-main) !important; border-color: var(--border-muted) !important; }
+
+/* Studio render bar: light, and always reachable at the bottom of the screen */
+.studio-bottom-action-bar {
+  position: sticky !important; bottom: 12px; z-index: 45;
+  background: #ffffff !important; border: 1px solid var(--border-color) !important;
+  box-shadow: 0 10px 30px rgba(16, 24, 40, 0.14) !important; color: var(--text-primary) !important;
+}
+.studio-bottom-action-bar * { text-shadow: none !important; }
+.studio-bottom-action-bar .action-bar-meta, .studio-bottom-action-bar .action-bar-meta * { color: var(--text-secondary); }
+.studio-bottom-action-bar .action-bar-meta strong, .studio-bottom-action-bar .action-bar-meta b,
+.studio-bottom-action-bar .action-bar-meta [class*="title"] { color: var(--text-primary) !important; }
+
+/* Studio sections: most-used groups first */
+.studio-controls-pane > .studio-section-nav { order: -1; }
+.studio-controls-pane .group-subtitles { order: 1; }
+.studio-controls-pane .group-title-banner { order: 2; }
+.studio-controls-pane .group-hook-intro { order: 3; }
+.studio-controls-pane .group-subfix { order: 4; }
