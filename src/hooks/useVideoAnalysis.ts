@@ -4,6 +4,7 @@ import type { AnalyzeResponse, DurationPref, ViralClip } from '../types';
 import { isGoogleDriveUrl, extractVideoId } from '../utils/urlUtils';
 import { getStoredCookies } from '../utils/cookieUtils';
 import { getActivePreset, toAnalyzeCampaign } from '../utils/campaignPresets';
+import { performancePromptHint } from '../utils/performance';
 import { extractAudioFromVideoClient } from '../utils/audioExtractor';
 
 // Small deterministic hash, used to isolate cache entries per custom endpoint.
@@ -497,7 +498,8 @@ export function useVideoAnalysis({
           custom_api_key: apiProvider === 'openai_compatible' ? (customApiKey.trim() || undefined) : undefined,
           custom_model: apiProvider === 'openai_compatible' ? customModel.trim() : undefined,
           ...extraProviderPayload(apiProvider),
-          custom_prompt: effCustomPrompt.trim() || undefined,
+          // what worked on this account so far (views entered in the posting tracker)
+          custom_prompt: [effCustomPrompt.trim(), performancePromptHint()].filter(Boolean).join('\n\n') || undefined,
           range_start: rangeStartSecs,
           range_end: rangeEndSecs,
           subtitles: effSubtitlesSource === 'manual' ? manualSubtitlesContent : undefined,

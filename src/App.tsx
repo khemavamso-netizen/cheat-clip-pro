@@ -29,6 +29,7 @@ import { useAiModels } from './hooks/useAiModels';
 import { useVideoAnalysis } from './hooks/useVideoAnalysis';
 import { useDevAccess } from './hooks/useDevAccess';
 import { useBatchRender } from './hooks/useBatchRender';
+import ShortcutHelp from './components/ShortcutHelp';
 
 // Lazy-loaded modals to minimize initial bundle size and speed up page load
 const CookiesModal = lazy(() =>
@@ -521,6 +522,7 @@ export default function App() {
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
       />
 
+      <ShortcutHelp labels={t.shortcuts} />
       <div className="app-container">
         <WorkflowTabs
           workflowTab={workflowTab}

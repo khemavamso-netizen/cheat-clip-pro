@@ -162,3 +162,5 @@ backend/cascades/face_recognition_sface_2021dec.onnx
 backend/assets/sfx/
 # The user's own B-roll files
 backend/broll_library/
+# Watched channels (local list)
+backend/data/

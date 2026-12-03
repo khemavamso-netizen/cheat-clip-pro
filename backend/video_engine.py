@@ -4017,6 +4017,9 @@ def render_clip_to_mp4(
     moments_plan: Optional[Dict[str, Any]] = None,
     effect_sfx: bool = False,
     progress_bar: bool = False,
+    normalize_loudness: bool = True,
+    duck_music: bool = True,
+    mute_windows: Optional[List[Tuple[float, float]]] = None,
     handle_text: Optional[str] = None,
     handle_size: int = 44,
     handle_opacity: float = 0.6,
@@ -4088,7 +4091,7 @@ def render_clip_to_mp4(
     detected_speakers: Dict[int, Dict[str, Any]] = {}
     badge_specs: List[Tuple[str, str]] = []   # (png path, enable expression)
     # Per-shot framing: multi-camera edits (podcasts) re-centre the speaker after every cut.
-    stacked_tiles = {"two_speaker": 2, "three_speaker": 3}.get(streamer_preset or "none", 0)
+    stacked_tiles = {"two_speaker": 2, "three_speaker": 3, "four_speaker": 4}.get(streamer_preset or "none", 0)
     if (crop_x_percent is None and (stacked_tiles or (enable_face_tracking and streamer_preset == "none"))
             and (stacked_tiles or normalize_aspect_ratio_for_shots(aspect_ratio))):
         try:
@@ -4327,6 +4330,10 @@ def render_clip_to_mp4(
         orig_vol = max(0.0, min(2.0, float(original_audio_volume)))
         cleanup_chain = build_audio_cleanup_chain(audio_cleanup)
         cleanup_part = f",{cleanup_chain}" if cleanup_chain else ""
+        if mute_windows:
+            # censored words: silence the voice (a bleep cue is mixed in separately)
+            en = "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in mute_windows[:60])
+            cleanup_part += f",volume=0:enable='{en}'"
         if abs(orig_vol - 1.0) > 0.01:
             filter_chains.append(f"{audio_source_label}asetpts=PTS-STARTPTS{cleanup_part},volume={orig_vol:.3f}[v_orig_boosted]")
             audio_inputs_to_mix.append("[v_orig_boosted]")
@@ -4347,9 +4354,19 @@ def render_clip_to_mp4(
 
         vol = max(0.0, min(1.0, float(bgm_volume)))
         fade_st = max(0.0, dur - 1.5)
-        filter_chains.append(
-            f"[{bgm_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.3f},afade=t=out:st={fade_st:.2f}:d=1.5[bgm_proc]"
-        )
+        if duck_music and audio_inputs_to_mix:
+            # Ducking: the voice drives a compressor on the music, so the music dips whenever someone talks
+            voice = audio_inputs_to_mix[0]
+            filter_chains.append(f"{voice}asplit=2[v_voice_main][v_voice_sc]")
+            audio_inputs_to_mix[0] = "[v_voice_main]"
+            filter_chains.append(
+                f"[{bgm_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.3f},afade=t=out:st={fade_st:.2f}:d=1.5[bgm_raw];"
+                f"[bgm_raw][v_voice_sc]sidechaincompress=threshold=0.03:ratio=8:attack=25:release=400:makeup=1[bgm_proc]"
+            )
+        else:
+            filter_chains.append(
+                f"[{bgm_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.3f},afade=t=out:st={fade_st:.2f}:d=1.5[bgm_proc]"
+            )
         audio_inputs_to_mix.append("[bgm_proc]")
 
     # Hook SFX input placed at the very first frame (t=0)
@@ -4365,9 +4382,12 @@ def render_clip_to_mp4(
         audio_inputs_to_mix.append("[sfx_proc]")
 
     # AI moment sound cues (ding / boom / whoosh), each delayed to its moment
-    if effect_sfx and moments_plan and has_orig_audio:
+    if moments_plan and has_orig_audio and (effect_sfx or moments_plan.get("bleeps")):
         from backend.video.effects import SFX_VOLUME, sfx_path
-        for n_sfx, (t_sfx, kind) in enumerate(moments_plan.get("sfx", [])[:16]):
+        cues = (list(moments_plan.get("sfx", [])[:16]) if effect_sfx else []) + \
+            [(a, "bleep") for a, _ in (moments_plan.get("bleeps") or [])[:30]]
+        bleep_len = {round(a, 3): b - a for a, b in (moments_plan.get("bleeps") or [])}
+        for n_sfx, (t_sfx, kind) in enumerate(cues):
             wav = sfx_path(kind)
             if not wav or t_sfx >= dur - 0.1:
                 continue
@@ -4375,7 +4395,8 @@ def render_clip_to_mp4(
             input_idx_counter += 1
             extra_input_args.extend(["-i", wav])
             ms = int(max(0.0, float(t_sfx)) * 1000)
-            filter_chains.append(f"[{s_idx}:a]adelay={ms}|{ms},volume={SFX_VOLUME.get(kind, 0.5):.2f}[fxa{n_sfx}]")
+            trim = f"atrim=0:{max(0.08, bleep_len.get(round(t_sfx, 3), 0.4)):.3f}," if kind == "bleep" else ""
+            filter_chains.append(f"[{s_idx}:a]{trim}adelay={ms}|{ms},volume={SFX_VOLUME.get(kind, 0.5):.2f}[fxa{n_sfx}]")
             audio_inputs_to_mix.append(f"[fxa{n_sfx}]")
 
     # Mix audio streams together
@@ -4394,6 +4415,12 @@ def render_clip_to_mp4(
             out_audio_map = "[a_final]"
     else:
         out_audio_map = "0:a:0?"
+
+    # Loudness: -14 LUFS / -1.5 dBTP, the level TikTok, Reels and Shorts play at (no jumps between clips)
+    if normalize_loudness and out_audio_map != "0:a:0?":
+        src = "[0:a:0]" if out_audio_map == "0:a:0" else out_audio_map
+        filter_chains.append(f"{src}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a_loud]")
+        out_audio_map = "[a_loud]"
 
     final_filter_complex = ";".join(filter_chains)
 

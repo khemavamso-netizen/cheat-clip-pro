@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatLeft, getPosted, removePosted, updatePosted, type PostedClip } from '../utils/postTracker';
+import { insights } from '../utils/performance';
 
 export interface PostTrackerLabels {
   title: string;
@@ -10,6 +11,11 @@ export interface PostTrackerLabels {
   publicUntil: (left: string) => string;
   publicDone: string;
   remove: string;
+  views: string;
+  insightsTitle: string;
+  insightsNeed: (n: number) => string;
+  insightLine: (label: string, value: string, x: string, n: number) => string;
+  insightsNone: string;
 }
 
 /** Posted clips with their claim deadline and "keep public until" date (marketplace rules). */
@@ -24,9 +30,18 @@ export default function PostTracker({ labels, lang }: { labels: PostTrackerLabel
   }, []);
 
   if (!items.length) return <p className="post-tracker-empty">{labels.empty}</p>;
+  const ins = insights(items);
   return (
     <div className="post-tracker">
       <span className="recent-list-title">{labels.title}</span>
+      <div className="post-insights">
+        <b>📈 {labels.insightsTitle}</b>
+        {ins.samples < 3 ? <small>{labels.insightsNeed(3 - ins.samples)}</small>
+          : ins.best.length === 0 ? <small>{labels.insightsNone}</small>
+          : ins.best.slice(0, 4).map((b) => (
+            <small key={b.label}>{labels.insightLine(b.label, b.value, b.vsAll.toFixed(1), b.samples)}</small>
+          ))}
+      </div>
       {[...items].reverse().slice(0, 30).map((p) => {
         const claimLeft = p.claimBy ? p.claimBy - now : null;
         const publicLeft = p.keepPublicUntil ? p.keepPublicUntil - now : null;
@@ -42,6 +57,8 @@ export default function PostTracker({ labels, lang }: { labels: PostTrackerLabel
                   {claimLeft < 0 ? labels.claimLate : labels.claimIn(formatLeft(claimLeft, lang))}
                 </span>
               )}
+              <input className="post-views" type="number" min={0} placeholder={labels.views} value={p.views ?? ''}
+                onChange={(e) => updatePosted(p.id, { views: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)) })} />
               <label className="post-claimed">
                 <input type="checkbox" checked={p.claimed} onChange={(e) => updatePosted(p.id, { claimed: e.target.checked })} /> {labels.claimed}
               </label>

@@ -60,6 +60,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
   autoLaunchOverrides,
   onAutoLaunchHandled,
 }) => {
+  const [studioMountKey, setStudioMountKey] = React.useState(0);
   if (!result) return null;
 
   return (
@@ -173,6 +174,8 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
           }
         >
           <ClipStudioSection
+            key={studioMountKey}
+            onRequestRemount={() => setStudioMountKey((k) => k + 1)}
             videoUrl={result.video_url || sourceUrlFor(result)}
             videoId={result.video_id}
             allClips={result.clips}

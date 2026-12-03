@@ -480,3 +480,18 @@
 .project-folder-pop li small { color: var(--text-muted); }
 .pf-kind { font-size: 0.64rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--bg-surface-hover); color: var(--text-secondary); }
 .pf-video { background: rgba(var(--primary-rgb), 0.1); color: var(--primary); }
+
+.trim-waveform { position: absolute; inset: 4px 0; width: 100%; height: calc(100% - 8px); pointer-events: none; z-index: 1; }
+.trim-waveform rect { fill: rgba(var(--primary-rgb), 0.38); }
+
+.kbd-hint { display: inline-block; min-width: 1.1em; margin-right: 0.35em; padding: 0 0.3em; border-radius: 4px; border: 1px solid var(--border-color); font-size: 0.66em; font-family: var(--font-mono); color: var(--text-muted); text-align: center; vertical-align: 1px; }
+.shortcut-help-fab { position: fixed; right: 14px; bottom: 14px; z-index: 900; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border-color); background: var(--bg-surface-elevated); color: var(--text-secondary); display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0.75; }
+.shortcut-help-fab:hover { opacity: 1; color: var(--text-primary); }
+.shortcut-help-backdrop { position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.shortcut-help { width: min(440px, 100%); max-height: 85vh; overflow: auto; background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: 12px; padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.8rem; }
+.shortcut-help-head { display: flex; justify-content: space-between; align-items: center; }
+.shortcut-help-group { display: flex; flex-direction: column; gap: 0.3rem; }
+.shortcut-help-group > span { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.shortcut-help-row { display: flex; align-items: center; gap: 0.6rem; }
+.shortcut-help-row kbd { min-width: 96px; font-family: var(--font-mono); font-size: 0.72rem; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-primary); }
+.shortcut-help-row small { font-size: 0.78rem; color: var(--text-secondary); }

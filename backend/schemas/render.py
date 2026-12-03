@@ -86,6 +86,13 @@ class RenderSettingsModel(BaseModel):
     handle_opacity: float = 60.0       # %
     handle_x: float = 50.0             # centre, % of width
     handle_y: float = 55.0             # centre, % of height
+    # Caption text
+    lyrics_text: Optional[str] = None  # official song lyrics: replace misheard sung words (music videos)
+    censor_profanity: bool = False     # mask swear words in captions and bleep them in the audio
+    translate_captions: Optional[str] = None  # second caption line in this language ("en", "id", ...)
+    # Audio
+    normalize_loudness: bool = True    # -14 LUFS like TikTok / Reels / Shorts
+    duck_music: bool = True            # background music dips while someone talks
     # Finishing
     progress_bar: bool = False         # thin bar at the top filling over the clip
     end_teaser: bool = False           # "Follow buat part 2 👉" card in the last seconds (series: "PART n+1")

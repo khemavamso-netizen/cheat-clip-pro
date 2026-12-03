@@ -325,6 +325,9 @@ async def render_single_batch_clip(
             if words and getattr(settings, "word_fixes", None):
                 from backend.video.finishing import apply_word_fixes
                 words = apply_word_fixes(words, settings.word_fixes)
+            if words and (getattr(settings, "lyrics_text", None) or "").strip():
+                from backend.video.text_fixes import align_lyrics
+                words = align_lyrics(words, settings.lyrics_text)
 
         keep_segments = None
         zoom_windows = None
@@ -445,6 +448,17 @@ async def render_single_batch_clip(
             logger.info(f"Clip {idx}: moments -> {len(plan['keywords'])} keywords, {len(plan['punch'])} punch, "
                         f"{len(plan['broll'])} b-roll, {len(plan['sfx'])} sfx")
 
+        # Profanity: masked captions + muted voice + bleep (output timeline, after cuts / cold open)
+        mute_windows = None
+        if words and bool(getattr(settings, "censor_profanity", False)):
+            from backend.video.text_fixes import censor_words
+            words, mute_windows = censor_words(words)
+            if mute_windows:
+                if moments_plan is None:
+                    moments_plan = {"keywords": [], "punch": [], "broll": [], "overlays": [], "sfx": []}
+                moments_plan["bleeps"] = mute_windows
+                logger.info(f"Clip {idx}: censored {len(mute_windows)} word(s)")
+
         if subtitles_active or (display_title and settings.title_position != "none" and not skip_ass_title):
             ass_filename = f"{batch_id}_clip_{idx}.ass"
             ass_path = str(TEMP_DIR / ass_filename)
@@ -476,6 +490,24 @@ async def render_single_batch_clip(
                 subtitle_offset_seconds=getattr(settings, "subtitle_offset_seconds", 0.0),
                 safe_zone=getattr(settings, "safe_zone", "off") or "off"
             )
+
+        # Dual-language captions: the sentences translated by the AI engine, under the main captions
+        tr_lang = (getattr(settings, "translate_captions", None) or "").strip().lower()
+        if tr_lang and ass_path and words and subtitles_active and getattr(settings, "ai_engine", None):
+            try:
+                from backend.video.moments import ask_engine
+                from backend.video.translate_subs import (append_translation_to_ass, build_prompt as tr_prompt,
+                                                          parse_translation, sentence_lines)
+                clip_status["step_detail"] = "Menerjemahkan subtitle..."
+                lines = sentence_lines(words)
+                raw_tr = await ask_engine(settings.ai_engine, tr_prompt(lines, tr_lang))
+                translated = parse_translation(raw_tr or "", len(lines))
+                if translated:
+                    n_tr = await asyncio.to_thread(append_translation_to_ass, ass_path, lines, translated,
+                                                   settings.caption_font or "Montserrat")
+                    logger.info(f"Clip {idx}: {n_tr} translated caption lines ({tr_lang})")
+            except Exception as tr_err:
+                logger.warning(f"Caption translation skipped: {tr_err}")
 
         # Campaign CTA (e.g. "Follow @account") for the last seconds of the clip
         cta_text = (getattr(settings, "cta_text", None) or "").strip()
@@ -635,6 +667,9 @@ async def render_single_batch_clip(
             moments_plan=moments_plan,
             effect_sfx=want_sfx,
             progress_bar=bool(getattr(settings, "progress_bar", False)),
+            normalize_loudness=bool(getattr(settings, "normalize_loudness", True)),
+            mute_windows=mute_windows,
+            duck_music=bool(getattr(settings, "duck_music", True)),
             handle_text=(getattr(settings, "handle_text", None) or None) if getattr(settings, "handle_enabled", False) else None,
             handle_size=int(getattr(settings, "handle_size", 44) or 44),
             handle_opacity=float(getattr(settings, "handle_opacity", 60.0) or 60.0) / 100.0,
@@ -997,6 +1032,7 @@ async def render_merged_batch_clips(
             merged_words = apply_word_fixes(merged_words, settings.word_fixes)
         # Highlight reels / compilations: whoosh on every join
         merged_plan = None
+        mute_windows = None
         if join_times and (bool(getattr(settings, "transition_whoosh", False)) or bool(getattr(settings, "ai_sfx", False))):
             merged_plan = {"keywords": [], "punch": [], "broll": [], "overlays": [],
                            "sfx": [(max(0.0, t - 0.2), "whoosh") for t in join_times]}
@@ -1124,6 +1160,9 @@ async def render_merged_batch_clips(
             moments_plan=merged_plan,
             effect_sfx=merged_plan is not None,
             progress_bar=bool(getattr(settings, "progress_bar", False)),
+            normalize_loudness=bool(getattr(settings, "normalize_loudness", True)),
+            mute_windows=mute_windows,
+            duck_music=bool(getattr(settings, "duck_music", True)),
             handle_text=(getattr(settings, "handle_text", None) or None) if getattr(settings, "handle_enabled", False) else None,
             handle_size=int(getattr(settings, "handle_size", 44) or 44),
             handle_opacity=float(getattr(settings, "handle_opacity", 60.0) or 60.0) / 100.0,

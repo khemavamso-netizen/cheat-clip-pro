@@ -152,5 +152,16 @@ class TestStackedTiles(unittest.TestCase):
         self.assertIn("scale=1080:640", fc)
 
 
+class TestFourGrid(unittest.TestCase):
+    def test_four_people_grid(self):
+        from backend.video.filtergraph import build_ffmpeg_filtergraph
+        tiles = [{"cx": x, "cy": 0.3} for x in (0.15, 0.4, 0.6, 0.85)]
+        shots = [{"start": 0, "end": 3, "cx": 0.5}, {"start": 3, "end": 8, "cx": 0.5, "tiles": tiles}]
+        fc, _ = build_ffmpeg_filtergraph("9:16", "none", streamer_preset="four_speaker",
+                                         face_box={"cx": 0.5, "cy": 0.35, "found": True, "shots": shots})
+        self.assertIn("xstack=inputs=4:layout=0_0|540_0|0_960|540_960", fc)
+        self.assertIn("scale=540:960", fc)
+
+
 if __name__ == "__main__":
     unittest.main()

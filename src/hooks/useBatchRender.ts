@@ -75,6 +75,7 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.hookIntroStyle && settings.hookIntroStyle !== 'off') out.push('hook intro');
   if (settings.coldOpen) out.push('cold open');
   if (settings.streamerPreset === 'gameplay_speakers') out.push('gameplay + speakers');
+  if (settings.lyricsText || settings.censorProfanity || settings.translateCaptions) out.push('lyrics / censor / translation');
   if (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) out.push('AI effects');
   if (settings.renderMode === 'merged' && (settings.transitionWhoosh || settings.selectedClips?.some(c => (c as any).source_url))) out.push('highlight/compilation');
   if (settings.progressBar || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
@@ -895,6 +896,11 @@ export function useBatchRender({
             ai_sfx: Boolean(settings.aiSfx),
             broll_source: settings.brollSource || 'library',
             progress_bar: Boolean(settings.progressBar),
+            lyrics_text: settings.lyricsText || null,
+            censor_profanity: Boolean(settings.censorProfanity),
+            translate_captions: settings.translateCaptions || null,
+            normalize_loudness: settings.normalizeLoudness !== false,
+            duck_music: settings.duckMusic !== false,
             handle_enabled: Boolean(settings.handleEnabled),
             handle_text: settings.handleText || null,
             handle_size: settings.handleSize ?? 44,
@@ -905,7 +911,7 @@ export function useBatchRender({
             auto_cover: Boolean(settings.autoCover),
             transition_whoosh: Boolean(settings.transitionWhoosh),
             word_fixes: getWordFixes(),
-            ai_engine: (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) ? getAiEngine() : null,
+            ai_engine: (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx || settings.translateCaptions) ? getAiEngine() : null,
             speaker_profiles: settings.speakerBadges ? getSpeakerProfiles() : null,
             facecam_position: settings.facecamPosition || 'auto',
             title_text: settings.titleText,

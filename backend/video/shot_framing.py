@@ -861,8 +861,8 @@ def cluster_identities(embs: Sequence[Any], sigs: Sequence[Any], weights: Sequen
     return ids
 
 
-TILE_CROP_H = {2: 0.72, 3: 0.52}   # source window height per tile (fraction of ih) for 2 / 3 stacked people
-TILE_ASPECT = {2: 9 / 8, 3: 27 / 16}  # tile w/h on the 1080x1920 canvas (1080x960, 1080x640)
+TILE_CROP_H = {2: 0.72, 3: 0.52, 4: 0.6}   # source window height per tile (fraction of ih) for 2 / 3 / 4 people
+TILE_ASPECT = {2: 9 / 8, 3: 27 / 16, 4: 9 / 16}  # tile w/h on the canvas (1080x960, 1080x640, 540x960)
 
 
 def tile_crop_exprs(shots: Sequence[Shot], k: int, i: int) -> Tuple[Optional[str], Optional[str]]:

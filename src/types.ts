@@ -189,6 +189,11 @@ export interface RenderSettings {
   speakerBadgeSide?: 'left' | 'right';
   speakerBadgeY?: number;
   gameplayCamsTop?: boolean;
+  lyricsText?: string;
+  censorProfanity?: boolean;
+  translateCaptions?: string;
+  normalizeLoudness?: boolean;
+  duckMusic?: boolean;
   handleEnabled?: boolean;
   handleText?: string;
   handleSize?: number;

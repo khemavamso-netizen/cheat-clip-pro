@@ -63,8 +63,8 @@ export function framingCxAt(shots: FramingShot[], sec: number): number {
 }
 
 /** Must match TILE_CROP_H / TILE_ASPECT in backend/video/shot_framing.py. */
-const TILE_CROP_H: Record<number, number> = { 2: 0.72, 3: 0.52 };
-const TILE_ASPECT: Record<number, number> = { 2: 9 / 8, 3: 27 / 16 };
+const TILE_CROP_H: Record<number, number> = { 2: 0.72, 3: 0.52, 4: 0.6 };
+const TILE_ASPECT: Record<number, number> = { 2: 9 / 8, 3: 27 / 16, 4: 9 / 16 };
 
 /** Source rectangle for tile i of a k-tile stack (same geometry as the ffmpeg graph). */
 export function tileSourceRect(vw: number, vh: number, face: { cx: number; cy: number }, k: number) {

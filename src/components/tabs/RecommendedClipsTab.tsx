@@ -192,6 +192,36 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
 }) => {
   const { t, language } = useLanguage();
 
+  // Keyboard: ↑/↓ (or J/K) move through the clips, M marks the current one, Enter goes on to the Studio
+  const keyRef = React.useRef({ sortedClips, activeClip, markedClips, isActive });
+  React.useEffect(() => { keyRef.current = { sortedClips, activeClip, markedClips, isActive }; });
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const st = keyRef.current;
+      if (!st.isActive || !st.sortedClips.length || document.querySelector('[role="dialog"], .modal-overlay')) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const idx = st.sortedClips.findIndex((c) => c.start_time === st.activeClip?.start_time && c.end_time === st.activeClip?.end_time);
+      const move = e.key === 'ArrowDown' || e.key === 'j' ? 1 : e.key === 'ArrowUp' || e.key === 'k' ? -1 : 0;
+      if (move) {
+        e.preventDefault();
+        const next = Math.max(0, Math.min(st.sortedClips.length - 1, idx < 0 ? 0 : idx + move));
+        setActiveClip(st.sortedClips[next]);
+        document.getElementById(`clip-card-${next}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } else if ((e.key === 'm' || e.key === 'M') && idx >= 0) {
+        e.preventDefault();
+        const c = st.sortedClips[idx];
+        toggleMarkedClip(`${c.start_time}_${c.end_time}`);
+      } else if (e.key === 'Enter' && Object.values(st.markedClips).some(Boolean)) {
+        e.preventDefault();
+        setWorkflowTab('clipper');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setActiveClip, toggleMarkedClip, setWorkflowTab]);
+
   const toggleTimestampMenu = (target: 'toolbar' | 'overview', e: React.MouseEvent) => {
     e.stopPropagation();
     setCopyTimestampMenuTarget(prev => prev === target ? null : target);

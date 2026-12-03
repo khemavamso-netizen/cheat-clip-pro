@@ -29,6 +29,9 @@ import { framingCxAt, framingShotAt, type FramingShot } from '../utils/framing';
 import { findProfileName, setProfileName, type DetectedSpeaker } from '../utils/speakerProfiles';
 import { fetchClipMoments, getCachedMoments, momentsKey, setMomentsBrollSource, type ClipMoments } from '../utils/aiMoments';
 import BrollLibraryPanel from './BrollLibraryPanel';
+import StylePresets from './StylePresets';
+import AlgoCheckPanel from './AlgoCheckPanel';
+import { toAlgoPlatform } from '../utils/platformAlgo';
 import { applyWordFixes, getWordFixes, removeWordFix, setWordFix } from '../utils/wordFixes';
 import type {
   ViralClip,
@@ -128,6 +131,8 @@ interface ClipStudioSectionProps {
   autoLaunchSafeZone?: SafeZoneOption;
   /** Highlight reel / compilation: launch with these clips and mode instead of the marked ones. */
   autoLaunchOverrides?: LaunchOverrides;
+  /** Remount the Studio so it re-reads the saved preferences (style presets). */
+  onRequestRemount?: () => void;
   onAutoLaunchHandled?: () => void;
 }
 
@@ -303,6 +308,10 @@ export interface StudioPreferences {
   speakerBadgeSide?: 'left' | 'right';
   speakerBadgeY?: number;
   gameplayCamsTop?: boolean;
+  censorProfanity?: boolean;
+  translateCaptions?: string;
+  normalizeLoudness?: boolean;
+  duckMusic?: boolean;
   handleEnabled?: boolean;
   handleText?: string;
   handleSize?: number;
@@ -410,6 +419,10 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   speakerBadgeSide: 'left',
   speakerBadgeY: 15.5,
   gameplayCamsTop: true,
+  censorProfanity: false,
+  translateCaptions: '',
+  normalizeLoudness: true,
+  duckMusic: true,
   handleEnabled: false,
   handleText: '',
   handleSize: 44,
@@ -517,6 +530,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   autoLaunchToken = 0,
   autoLaunchSafeZone,
   autoLaunchOverrides,
+  onRequestRemount,
   onAutoLaunchHandled,
 }) => {
   const { t, language } = useLanguage();
@@ -559,6 +573,20 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [autoSplit, setAutoSplit] = useState<boolean>(() => getSavedStudioPreferences().autoSplit ?? DEFAULT_STUDIO_PREFS.autoSplit ?? true);
   const [speakerColors, setSpeakerColors] = useState<boolean>(() => getSavedStudioPreferences().speakerColors ?? DEFAULT_STUDIO_PREFS.speakerColors ?? true);
   const [speakerBadges, setSpeakerBadges] = useState<boolean>(() => getSavedStudioPreferences().speakerBadges ?? false);
+  const [censorProfanity, setCensorProfanity] = useState<boolean>(() => getSavedStudioPreferences().censorProfanity ?? false);
+  const [translateCaptions, setTranslateCaptions] = useState<string>(() => getSavedStudioPreferences().translateCaptions ?? '');
+  const [normalizeLoudness, setNormalizeLoudness] = useState<boolean>(() => getSavedStudioPreferences().normalizeLoudness ?? true);
+  const [duckMusic, setDuckMusic] = useState<boolean>(() => getSavedStudioPreferences().duckMusic ?? true);
+  // lyrics belong to one song, so they are kept per video, not in the presets
+  const [lyricsText, setLyricsText] = useState<string>(() => {
+    try { return localStorage.getItem(`cheatclip_lyrics_${videoId}`) || ''; } catch { return ''; }
+  });
+  useEffect(() => {
+    try {
+      if (lyricsText.trim()) localStorage.setItem(`cheatclip_lyrics_${videoId}`, lyricsText);
+      else localStorage.removeItem(`cheatclip_lyrics_${videoId}`);
+    } catch { /* ignore */ }
+  }, [lyricsText, videoId]);
   const [gameplayCamsTop, setGameplayCamsTop] = useState<boolean>(() => getSavedStudioPreferences().gameplayCamsTop ?? true);
   const [handleEnabled, setHandleEnabled] = useState<boolean>(() => getSavedStudioPreferences().handleEnabled ?? false);
   const [handleText, setHandleText] = useState<string>(() => getSavedStudioPreferences().handleText ?? '');
@@ -2133,6 +2161,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       speakerBadgeSide,
       speakerBadgeY,
       gameplayCamsTop,
+      censorProfanity,
+      translateCaptions,
+      normalizeLoudness,
+      duckMusic,
       handleEnabled,
       handleText,
       handleSize,
@@ -2209,6 +2241,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     speakerBadgeSide,
     speakerBadgeY,
     gameplayCamsTop,
+    censorProfanity,
+    translateCaptions,
+    normalizeLoudness,
+    duckMusic,
     handleEnabled,
     handleText,
     handleSize,
@@ -2454,6 +2490,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       subtitleCenterYPercent: safeSubCenterY,
       selectedClips: enrichedSelectedClips,
       gameplayCamsTop,
+      lyricsText: lyricsText.trim() || undefined,
+      censorProfanity,
+      translateCaptions: translateCaptions || undefined,
+      normalizeLoudness,
+      duckMusic,
       handleEnabled: handleEnabled && Boolean(handleText.trim()),
       handleText: handleText.trim(),
       handleSize,
@@ -2523,6 +2564,27 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     if (autoLaunchSafeZone) queueMicrotask(() => setSafeZone(autoLaunchSafeZone));
     onAutoLaunchHandled?.();
   }, [autoLaunchToken, autoLaunchSafeZone, autoLaunchOverrides, selectedClips, markedClips, isRendering, onAutoLaunchHandled]);
+
+  // Keyboard: 1-6 switch Studio section, Cmd/Ctrl+Enter starts the render (only while the Studio is on screen)
+  const studioPaneRef = useRef<HTMLDivElement | null>(null);
+  const canLaunchRef = useRef(false);
+  useEffect(() => { canLaunchRef.current = !isRendering && batchProgress?.overall_status !== 'running' && batchProgress?.overall_status !== 'cancelling' && selectedClips.length > 0; });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!studioPaneRef.current?.offsetParent || document.querySelector('[role="dialog"], .modal-overlay')) return;
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        if (canLaunchRef.current) { e.preventDefault(); handleLaunchRef.current(); }
+        return;
+      }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const n = Number(e.key);
+      if (n >= 1 && n <= STUDIO_SECTIONS.length) { e.preventDefault(); setStudioSection(STUDIO_SECTIONS[n - 1]); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <section id="clip-studio-section" className="clip-studio-page-section glass-panel">
@@ -2601,6 +2663,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             <RotateCcw size={13} />
             <span>{t.studio.resetToDefaults || 'RESET TO DEFAULTS'}</span>
           </button>
+          <StylePresets prefsKey={STUDIO_PREFS_KEY} labels={t.studio.stylePresets} onApplied={() => onRequestRemount?.()} />
 
           {/* Clip preview switcher */}
           {allClips.length > 1 && (
@@ -2630,7 +2693,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       {/* Main Studio Grid: Controls (Left) + Real Image Live Preview (Right) */}
       <div className="studio-workspace-grid">
         {/* Left Column: Interactive Controls, split into sections so the settings are not one endless page */}
-        <div className="studio-controls-pane" data-section={studioSection}>
+        <div className="studio-controls-pane" data-section={studioSection} ref={studioPaneRef}>
           <nav className="studio-section-nav" role="tablist" aria-label={t.studio.sectionsLabel}>
             {STUDIO_SECTIONS.map((sec) => (
               <button key={sec} type="button" role="tab" aria-selected={studioSection === sec}
@@ -3056,6 +3119,35 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               ))}
             </div>
             <p className="safe-zone-hint">{t.studio.safeZoneHint}</p>
+          </div>
+
+          {/* 3a. Caption language & text: lyrics, profanity, translation */}
+          <div className="studio-card-group group-captext">
+            <div className="group-header">
+              <span className="group-title">{t.studio.capTextTitle}</span>
+            </div>
+            <div className="captext-row">
+              <span>{t.studio.translateLabel}</span>
+              <select value={translateCaptions} onChange={(e) => setTranslateCaptions(e.target.value)}>
+                <option value="">{t.studio.translateOff}</option>
+                <option value="en">English</option>
+                <option value="id">Bahasa Indonesia</option>
+                <option value="ms">Bahasa Melayu</option>
+                <option value="es">Español</option>
+                <option value="ar">العربية</option>
+                <option value="ja">日本語</option>
+              </select>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.5rem' }}>
+              <button type="button" className={`pill-btn ${censorProfanity ? 'active' : ''}`} onClick={() => setCensorProfanity(v => !v)} title={t.studio.censorHint}>
+                {t.studio.censor}
+              </button>
+            </div>
+            <label className="captext-lyrics">
+              <span>{t.studio.lyricsLabel}</span>
+              <textarea rows={4} value={lyricsText} onChange={(e) => setLyricsText(e.target.value)} placeholder={t.studio.lyricsPlaceholder} />
+            </label>
+            <p className="safe-zone-hint">{t.studio.capTextHint}</p>
           </div>
 
           {/* 3b0. Subtitle editor: fix misheard words once, remembered for every clip */}
@@ -4749,6 +4841,22 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             </div>
           </div>
 
+          {/* 7b. Loudness & ducking */}
+          <div className="studio-card-group group-loudness">
+            <div className="group-header">
+              <span className="group-title">{t.studio.loudnessTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${normalizeLoudness ? 'active' : ''}`} onClick={() => setNormalizeLoudness(v => !v)} title={t.studio.loudnessHint}>
+                {t.studio.loudness}
+              </button>
+              <button type="button" className={`pill-btn ${duckMusic ? 'active' : ''}`} onClick={() => setDuckMusic(v => !v)} title={t.studio.duckHint}>
+                {t.studio.duck}
+              </button>
+            </div>
+            <p className="safe-zone-hint">{t.studio.loudnessNote}</p>
+          </div>
+
           {/* 8a. Text handle (@account), separate from the logo / watermark so both can show together */}
           <div className="studio-card-group group-handle">
             <div className="group-header" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
@@ -5066,6 +5174,26 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
           </div>
 
           {/* Video File Name Option */}
+          <div className="studio-card-group group-algo">
+            <AlgoCheckPanel
+              labels={t.studio.algoCheck}
+              initialPlatform={toAlgoPlatform(postPlatform)}
+              input={{
+                aspectRatio, backgroundStyle, streamerPreset, safeZone, captionStyle, hookIntroStyle, coldOpen, smartTrim,
+                removePauses, aiKeywords, aiPunchZoom, aiBroll, aiSfx, punchZoom, speakerBadges, progressBar, varyTemplates,
+                normalizeLoudness, originalAudioVolume, watermarkEnabled,
+                durations: selectedClips.map((c) => c.end_time - c.start_time),
+              }}
+              onApply={(patch) => {
+                try {
+                  const cur = JSON.parse(localStorage.getItem(STUDIO_PREFS_KEY) || '{}');
+                  localStorage.setItem(STUDIO_PREFS_KEY, JSON.stringify({ ...cur, ...patch }));
+                } catch { return; }
+                onRequestRemount?.();
+              }}
+            />
+          </div>
+
           <div className="studio-card-group group-filename">
             <div className="group-header">
               <span className="group-title">{t.studio.fileNameTitle}</span>
@@ -6429,7 +6557,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                             </a>
                           )}
                           <button type="button" className="quick-dl-btn" title={t.studio.markPostedTooltip}
-                            onClick={() => markPosted(finalClipName, c.download_url, postPlatform, getActivePreset())}>
+                            onClick={() => {
+                              const src = selectedClips.find((sc) => finalClipName.includes((sc.title_suggestion || sc.title || '').slice(0, 30)));
+                              markPosted(finalClipName, c.download_url, postPlatform, getActivePreset(), {
+                                captionStyle, hookIntro: hookIntroStyle, layout: streamerPreset === 'none' ? aspectRatio : streamerPreset,
+                                durationSec: src ? Math.round(src.end_time - src.start_time) : undefined,
+                                aiEffects: aiKeywords || aiPunchZoom || aiBroll || aiSfx,
+                              });
+                            }}>
                             📤 {t.studio.markPosted}
                           </button>
                         </div>

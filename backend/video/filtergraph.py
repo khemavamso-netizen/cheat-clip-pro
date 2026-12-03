@@ -48,7 +48,7 @@ def build_ffmpeg_filtergraph(
         current_v = "[layout_base]"
 
     elif streamer_preset in MULTI_SPEAKER_PRESETS and not (
-            streamer_preset in ("two_speaker", "three_speaker") and face_box and face_box.get("shots")
+            streamer_preset in ("two_speaker", "three_speaker", "four_speaker") and face_box and face_box.get("shots")
             and crop_x_percent is None):
         # Podcast / interview layouts: fixed column / quadrant geometry, always full-bleed 9:16
         filters.append(build_multi_speaker_graph(streamer_preset))
@@ -246,7 +246,7 @@ def build_ffmpeg_filtergraph(
         shots = face_box["shots"]
         cx_expr = piecewise_crop_ratio_expr(shots, lambda cx: max(0.05, min(0.95, float(cx))))
         full_crop = f"crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos"
-        stacks = [(k, tiles_enable_expr(shots, k)) for k in (2, 3)]
+        stacks = [(k, tiles_enable_expr(shots, k)) for k in (2, 3, 4)]
         stacks = [(k, en) for k, en in stacks if en]
         if not stacks:
             filters.append(f"[v_pts]{full_crop}[layout_base]")
@@ -256,17 +256,24 @@ def build_ffmpeg_filtergraph(
             chain = [f"[v_pts]split={n_split}" + "".join(f"[{l}]" for l in labels), f"[sv_full_raw]{full_crop}[sv_l0]"]
             cur = "sv_l0"
             for k, enable in stacks:
-                tile_h = 1920 // k
+                grid = k == 4                      # 4 people: 2x2 grid of 540x960 tiles
+                tile_w, tile_h = (540, 960) if grid else (1080, 1920 // k)
                 h = f"ih*{TILE_CROP_H[k]}"
                 w = f"{h}*{TILE_ASPECT[k]:.5f}"
                 for i in range(k):
                     x_r, y_r = tile_crop_exprs(shots, k, i)
                     chain.append(
                         f"[sv_{k}_{i}_raw]crop='min(iw,{w})':{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':"
-                        f"'max(0,min(ih-oh,ih*({y_r})-oh*0.38))',scale=1080:{tile_h}:flags=lanczos,setsar=1[sv_{k}_{i}]"
+                        f"'max(0,min(ih-oh,ih*({y_r})-oh*0.38))',scale={tile_w}:{tile_h}:flags=lanczos,setsar=1[sv_{k}_{i}]"
                     )
-                seps = "".join(f",drawbox=x=0:y={tile_h * j - 3}:w=1080:h=6:color=black@0.85:t=fill" for j in range(1, k))
-                chain.append("".join(f"[sv_{k}_{i}]" for i in range(k)) + f"vstack=inputs={k}{seps}[sv_stack{k}]")
+                if grid:
+                    seps = (",drawbox=x=537:y=0:w=6:h=1920:color=black@0.85:t=fill"
+                            ",drawbox=x=0:y=957:w=1080:h=6:color=black@0.85:t=fill")
+                    chain.append("".join(f"[sv_{k}_{i}]" for i in range(k))
+                                 + f"xstack=inputs=4:layout=0_0|540_0|0_960|540_960{seps}[sv_stack{k}]")
+                else:
+                    seps = "".join(f",drawbox=x=0:y={tile_h * j - 3}:w=1080:h=6:color=black@0.85:t=fill" for j in range(1, k))
+                    chain.append("".join(f"[sv_{k}_{i}]" for i in range(k)) + f"vstack=inputs={k}{seps}[sv_stack{k}]")
                 chain.append(f"[{cur}][sv_stack{k}]overlay=0:0:enable='{enable}'[sv_l{k}]")
                 cur = f"sv_l{k}"
             chain[-1] = chain[-1].rsplit("[", 1)[0] + "[layout_base]"

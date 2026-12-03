@@ -8,6 +8,7 @@ import { type AiProvider, providerEngineLabel } from '../../services/providerSet
 import { CliPanel, NineRouterPanel, ProviderPicker } from '../ai/AiEnginePanels';
 import { AutoFinishToggle } from '../AutoFinishBar';
 import { LinkQueuePanel, type LinkQueueApi } from '../LinkQueuePanel';
+import ChannelWatch from '../ChannelWatch';
 import type { DurationPref } from '../../types';
 
 export interface SourceInputTabProps {
@@ -954,6 +955,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
 
             {queueFilesNote && <p className="link-queue-note" style={{ margin: 0 }}>{queueFilesNote}</p>}
             {linkQueue && <LinkQueuePanel queue={linkQueue} busy={loading} />}
+            {linkQueue && <ChannelWatch labels={t.channelWatch} onNewVideos={(urls) => linkQueue.addFromText(urls.join('\n'))} />}
 
             <div className="form-settings-grid">
               {/* Card 1: AI Engine Configuration */}

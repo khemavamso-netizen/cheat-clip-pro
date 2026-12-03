@@ -1,4 +1,5 @@
 import type { CampaignPreset, PostPlatformId } from './campaignPresets';
+import type { ClipFeatures } from './performance';
 
 /**
  * Posted clips and their marketplace deadlines: submit the link before `claimBy`, keep the post public
@@ -14,6 +15,9 @@ export interface PostedClip {
   claimBy?: number;
   keepPublicUntil?: number;
   claimed: boolean;
+  /** Views the clip got (entered by the user) and the style it was made with: used to learn what works. */
+  views?: number;
+  features?: ClipFeatures;
 }
 
 const KEY = 'cheatclip_posted_clips_v1';
@@ -36,7 +40,8 @@ function save(list: PostedClip[]) {
   window.dispatchEvent(new Event('cheatclip-posted-changed'));
 }
 
-export function markPosted(title: string, file: string | undefined, platform: PostPlatformId, campaign: CampaignPreset | null, at = Date.now()): PostedClip {
+export function markPosted(title: string, file: string | undefined, platform: PostPlatformId, campaign: CampaignPreset | null,
+  features?: ClipFeatures, at = Date.now()): PostedClip {
   const entry: PostedClip = {
     id: `post_${at.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     title,
@@ -47,6 +52,7 @@ export function markPosted(title: string, file: string | undefined, platform: Po
     claimBy: campaign?.claimWindowMin ? at + campaign.claimWindowMin * 60_000 : undefined,
     keepPublicUntil: campaign?.retentionDays ? at + campaign.retentionDays * 86_400_000 : undefined,
     claimed: false,
+    features,
   };
   save([...getPosted(), entry]);
   return entry;

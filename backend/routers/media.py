@@ -303,7 +303,7 @@ async def clip_face_box(payload: dict):
     facecam_position = str(payload.get("facecam_position") or "auto")
     streamer_preset = str(payload.get("streamer_preset") or "none")
     box = await asyncio.to_thread(detect_speaker_face_box, str(file_path), facecam_position, streamer_preset)
-    stacked = {"two_speaker": 2, "three_speaker": 3}.get(streamer_preset, 0)
+    stacked = {"two_speaker": 2, "three_speaker": 3, "four_speaker": 4}.get(streamer_preset, 0)
     if stacked or (streamer_preset == "none" and facecam_position == "auto" and box.get("found")):
         # Multi-camera clips: speaker centre per shot so the crop follows every cut
         try:
@@ -503,6 +503,36 @@ async def project_file(folder: str, name: str):
     if base not in path.parents or not path.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(str(path), filename=path.name)
+
+
+@router.get("/api/channels")
+async def channels_list():
+    from backend.services.channel_watch import list_channels
+    return {"channels": list_channels()}
+
+
+@router.post("/api/channels")
+async def channels_add(payload: dict):
+    from backend.services.channel_watch import add_channel
+    try:
+        return await asyncio.to_thread(add_channel, str(payload.get("url") or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not read the channel: {e}")
+
+
+@router.delete("/api/channels")
+async def channels_remove(url: str):
+    from backend.services.channel_watch import remove_channel
+    return {"removed": remove_channel(url)}
+
+
+@router.post("/api/channels/check")
+async def channels_check():
+    """New uploads on the watched channels since the last check."""
+    from backend.services.channel_watch import check_new
+    return {"new": await asyncio.to_thread(check_new)}
 
 
 _CLIP_WORDS_CACHE: dict = {}
@@ -985,3 +1015,65 @@ def get_font_file(file_name: str):
     ext = os.path.splitext(clean_name)[1].lower()
     media_type = "font/woff2" if ext == ".woff2" else "font/woff" if ext == ".woff" else "font/otf" if ext == ".otf" else "font/ttf"
     return FileResponse(file_path, media_type=media_type, filename=clean_name)
+
+
+_WAVEFORM_CACHE: dict = {}
+
+
+def _audio_input_for(source: str) -> Optional[str]:
+    """Local file for uploads, else a direct audio stream URL (yt-dlp, no download)."""
+    local = resolve_media_source_path(source)
+    if local and local.exists() and _is_safe_path(local):
+        return str(local)
+    if not source.startswith("http"):
+        return None
+    import yt_dlp
+    # smallest audio stream: enough for an envelope, and much faster to seek than the best one
+    opts = {"format": "worstaudio/bestaudio/best", "quiet": True, "no_warnings": True, "skip_download": True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(source, download=False)
+    return (info or {}).get("url")
+
+
+@router.get("/api/waveform")
+async def clip_waveform(source: str, start: float = 0.0, end: float = 0.0, points: int = 400):
+    """
+    Loudness envelope of [start, end) of a source, `points` values in 0..1, for the trim timeline.
+    Remote sources are read as an audio stream (nothing is saved).
+    """
+    start = max(0.0, float(start))
+    span = float(end) - start
+    points = max(50, min(int(points), 1200))
+    if not source or span <= 0 or span > 1800:
+        raise HTTPException(status_code=400, detail="source and a window of up to 30 min are required")
+    key = (source, round(start, 1), round(end, 1), points)
+    if key in _WAVEFORM_CACHE:
+        return {"peaks": _WAVEFORM_CACHE[key], "start": start, "end": end}
+    try:
+        inp = await asyncio.to_thread(_audio_input_for, source)
+    except Exception:
+        inp = None
+    if not inp:
+        raise HTTPException(status_code=404, detail="Source audio not available")
+    rate = 4000
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", inp, "-t", f"{span:.2f}",
+           "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"]
+    try:
+        proc = await asyncio.to_thread(subprocess.run, cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Waveform timed out")
+    if proc.returncode != 0 or not proc.stdout:
+        raise HTTPException(status_code=500, detail="Could not read the audio")
+    import numpy as np
+    samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    total = int(span * rate)
+    if samples.size < total:
+        samples = np.pad(samples, (0, total - samples.size))
+    chunks = np.array_split(samples[:total], points)
+    rms = np.array([float(np.sqrt(np.mean(c * c))) if c.size else 0.0 for c in chunks])
+    top = float(np.percentile(rms, 98)) or 1.0
+    peaks = [round(min(1.0, v / top), 3) for v in rms]
+    if len(_WAVEFORM_CACHE) > 100:
+        _WAVEFORM_CACHE.clear()
+    _WAVEFORM_CACHE[key] = peaks
+    return {"peaks": peaks, "start": start, "end": end}

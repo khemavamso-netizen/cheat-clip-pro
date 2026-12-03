@@ -1195,12 +1195,20 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         const sy = Math.max(0, Math.min(vh - ch, cy - ch / 2));
         ctx.drawImage(video, sx, sy, cw, ch, dx, dy, dw, dh);
       };
-      const stackShot = (streamerPreset === 'two_speaker' || streamerPreset === 'three_speaker') && shotList.length
+      const stackShot = (streamerPreset === 'two_speaker' || streamerPreset === 'three_speaker' || streamerPreset === 'four_speaker') && shotList.length
         ? framingShotAt(shotList, currentSec) : null;
       if (stackShot) {
         // Face-aware: one tile per person in this shot, or a full 9:16 crop on the single person
         const tiles = stackShot.tiles || [];
-        if (tiles.length >= 2) {
+        if (tiles.length === 4) {
+          tiles.forEach((f, i) => {
+            const r = tileSourceRect(vw, vh, f, 4);
+            ctx.drawImage(video, r.x, r.y, r.w, r.h, (i % 2) * 540, Math.floor(i / 2) * 960, 540, 960);
+          });
+          ctx.fillStyle = 'rgba(0,0,0,0.85)';
+          ctx.fillRect(537, 0, 6, 1920);
+          ctx.fillRect(0, 957, 1080, 6);
+        } else if (tiles.length >= 2) {
           const th = 1920 / tiles.length;
           tiles.forEach((f, i) => {
             const r = tileSourceRect(vw, vh, f, tiles.length);

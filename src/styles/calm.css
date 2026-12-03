@@ -255,3 +255,14 @@ h1[style*="uppercase"], h2[style*="uppercase"], h3[style*="uppercase"], h4[style
 @media (max-width: 1024px) {
   .studio-preview-pane { position: static !important; }
 }
+
+/* Watched channels */
+.channel-watch { display: flex; flex-direction: column; gap: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-surface); padding: 0.85rem 1rem; margin: 0 0 1rem; }
+.channel-watch-head { display: flex; align-items: center; gap: 0.45rem; font-size: 0.92rem; color: var(--text-primary); }
+.channel-watch-add { display: flex; gap: 0.45rem; }
+.channel-watch-add input { flex: 1; min-width: 0; padding: 0.5rem 0.65rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-primary); font-size: 0.82rem; }
+.channel-watch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.channel-watch-list li { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; color: var(--text-primary); }
+.channel-watch-list li span { font-weight: 600; }
+.channel-watch-list li small { color: var(--text-muted); margin-left: auto; }
+.channel-watch .ai-btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 0.35rem; }

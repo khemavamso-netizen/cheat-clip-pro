@@ -665,6 +665,46 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
     seekToTime(next, false);
   };
 
+  // Audio waveform of the whole timeline window (loud = talking / reactions), drawn behind the track
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+  useEffect(() => {
+    if (!isOpen || !clip) return;
+    const src = videoUrl && !videoUrl.startsWith('blob:') ? videoUrl
+      : videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId || '') ? `/api/video/${videoId}`
+      : videoId && !videoId.includes('_') ? `https://www.youtube.com/watch?v=${videoId}` : '';
+    if (!src) return;
+    let alive = true;
+    setPeaks(null);
+    fetch(`/api/waveform?source=${encodeURIComponent(src)}&start=${minTimelineStart}&end=${maxTimelineEnd}&points=360`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (alive && d?.peaks) setPeaks(d.peaks); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [isOpen, clip, videoUrl, videoId, minTimelineStart, maxTimelineEnd]);
+
+  // Keyboard: Space play/pause, I / O set in / out at the playhead, ←/→ move the playhead 1 s (Shift = 5 s)
+  const keyStateRef = useRef({ currentTime, adjustedStart, adjustedEnd });
+  useEffect(() => { keyStateRef.current = { currentTime, adjustedStart, adjustedEnd }; });
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const { currentTime: now, adjustedStart: a, adjustedEnd: b } = keyStateRef.current;
+      if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+      else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); setAdjustedStart(Math.max(minTimelineStart, Math.min(b - 3, now))); }
+      else if (e.key === 'o' || e.key === 'O') { e.preventDefault(); setAdjustedEnd(Math.min(maxTimelineEnd, Math.max(a + 3, now))); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = (e.shiftKey ? 5 : 1) * (e.key === 'ArrowLeft' ? -1 : 1);
+        seekToTime(Math.max(minTimelineStart, Math.min(maxTimelineEnd, now + step)), false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, togglePlay, seekToTime, minTimelineStart, maxTimelineEnd]);
+
   // Context metrics
   const frontAdded = Math.max(0, Math.round(origStart - adjustedStart));
   const endAdded = Math.max(0, Math.round(adjustedEnd - origEnd));
@@ -1206,6 +1246,14 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                 opacity: isDownloading ? 0.7 : 1
               }}
             >
+              {peaks && (
+                <svg className="trim-waveform" viewBox={`0 0 ${peaks.length} 100`} preserveAspectRatio="none" aria-hidden="true">
+                  {peaks.map((v, i) => {
+                    const h = Math.max(2, v * 88);
+                    return <rect key={i} x={i + 0.15} width={0.7} y={50 - h / 2} height={h} />;
+                  })}
+                </svg>
+              )}
               {/* Background Zones */}
               {/* 1. Intro Context Zone (Left) - Clean flat tint, NO diagonal stripes */}
               <div
