@@ -43,6 +43,8 @@ class CampaignContext(BaseModel):
     hashtags: List[str] = Field(default_factory=list)
     tag_accounts: List[str] = Field(default_factory=list)
     competitors: List[str] = Field(default_factory=list, max_length=30)
+    banned_phrases: List[str] = Field(default_factory=list, max_length=60)
+    hook_max_pct: Optional[float] = Field(None, ge=0, le=100)
 
 
 class AnalyzeRequest(BaseModel):

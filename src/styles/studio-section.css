@@ -2007,3 +2007,24 @@
 .hook-library-empty { font-size: 0.72rem; color: var(--text-muted); }
 
 .post-week { background: rgba(124, 58, 237, 0.07); }
+
+.hook-library-link input:not([type=range]) { min-width: 0; }
+.hook-library-link > input { flex: 1 1 200px; }
+
+.hook-library-item .hook-item-edit { right: 34px; }
+.hook-edit { width: min(560px, 100%); max-height: 92vh; overflow: auto; background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: 12px; padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.hook-edit-stage { display: flex; justify-content: center; background: #000; border-radius: 10px; padding: 0.5rem; }
+.hook-edit-video { position: relative; max-height: 320px; max-width: 100%; height: 320px; }
+.hook-edit-video video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.hook-edit-frame { position: absolute; top: 0; bottom: 0; border: 2px solid #facc15; box-shadow: 0 0 0 9999px rgba(0,0,0,0.45); pointer-events: none; transition: left 0.08s linear; }
+.hook-edit-video { overflow: hidden; }
+.hook-edit-row { display: flex; align-items: center; gap: 0.55rem; font-size: 0.8rem; color: var(--text-secondary); flex-wrap: wrap; }
+.hook-edit-row input[type=range] { flex: 1 1 200px; }
+.hook-edit-row b { font-family: var(--font-mono); font-size: 0.76rem; color: var(--text-primary); min-width: 3.5rem; }
+.hook-edit-row input:not([type=range]):not([type=checkbox]) { flex: 1; font-size: 0.8rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-primary); }
+.hook-edit-actions { justify-content: flex-end; }
+.hook-edit-err { color: #dc2626; margin-right: auto; }
+
+.outro-picker { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.6rem 0.75rem; margin-bottom: 0.7rem; border: 1px dashed var(--border-color); border-radius: 10px; }
+.outro-required { margin-left: auto; font-size: 0.7rem; font-weight: 700; color: #dc2626; }
+.platform-post-banned { color: #b45309 !important; }

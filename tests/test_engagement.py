@@ -83,5 +83,78 @@ class TestHookLibrary(unittest.TestCase):
         self.assertIsNone(hook_library.pick("Nope Project", "random"))
 
 
+class TestNarrative(unittest.TestCase):
+    def test_parse_and_events(self):
+        from backend.video.engagement_text import fallback_narrative, narrative_events, parse_narrative
+        self.assertEqual(parse_narrative('{"sentence": "Cowok ini jelasin rahasia bank gaib"}'), "Cowok ini jelasin rahasia bank gaib.")
+        self.assertEqual(fallback_narrative("MISTERI BANK GAIB"), "Misteri bank gaib.")
+        ev = narrative_events("Pria ini bongkar rumor bank gaib yang katanya simpan emas.", 20, "Arial", "@akun.saya")
+        self.assertTrue(any(l.startswith("Style: NarrText") for l in ev))
+        self.assertTrue(any("0:00:20.00,NarrBox" in l for l in ev))
+        self.assertTrue(any(l.endswith("AKUN.SAYA") for l in ev))
+        text_lines = [l for l in ev if ",NarrText,," in l]
+        self.assertLessEqual(len(text_lines), 5)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHookEdit(unittest.TestCase):
+    def test_trim_mute_rename_focus(self):
+        import subprocess
+        from backend.services import hook_library as hl
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg missing")
+        old = hl.LIB
+        hl.LIB = __import__("pathlib").Path(tempfile.mkdtemp())
+        try:
+            (hl.LIB / "P").mkdir()
+            src = str(hl.LIB / "P" / "a.mp4")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=6",
+                            "-f", "lavfi", "-i", "sine=d=6", "-shortest", "-c:v", "libx264", "-c:a", "aac", src], check=True)
+            out = hl.edit_hook("P", "a.mp4", start=1.0, end=3.5, mute=True, rename="reaksi", focus=0.2)
+            self.assertEqual(out["name"], "reaksi.mp4")
+            self.assertAlmostEqual(out["duration"], 2.5, delta=0.2)
+            self.assertTrue(out["muted"])
+            self.assertEqual(hl.read_meta(hl.LIB / "P" / "reaksi.mp4")["focus"], 0.2)
+            self.assertFalse(hl._probe(str(hl.LIB / "P" / "reaksi.mp4"))["audio"])
+            self.assertEqual(hl.list_projects()[0]["items"][0]["focus"], 0.2)
+            self.assertEqual(hl.remove_hook("P", "reaksi.mp4"), "reaksi.mp4")
+            self.assertFalse((hl.LIB / "P" / "reaksi.mp4.json").exists())
+        finally:
+            shutil.rmtree(hl.LIB, ignore_errors=True)
+            hl.LIB = old
+
+
+class TestCampaignRules(unittest.TestCase):
+    def test_avoid_in_prompts(self):
+        from backend.video.engagement_text import headline_prompt, narrative_prompt, question_prompt
+        for p in (headline_prompt("t", "x", "id", avoid=["pasti cuan"]), narrative_prompt("t", "x", "id", avoid=["pasti cuan"]),
+                  question_prompt("t", "x", "id", avoid=["pasti cuan"])):
+            self.assertIn("pasti cuan", p)
+            self.assertIn("Reply with JSON only", p)
+        self.assertNotIn("Never use", question_prompt("t", "x", "id"))
+
+    def test_campaign_block_banned(self):
+        from backend.services.campaign import build_campaign_prompt_block
+        block = build_campaign_prompt_block({"banned_phrases": ["dijamin untung", "#falcon"]}, "Indonesian")
+        self.assertIn("dijamin untung", block)
+        self.assertIn("#falcon", block)
+
+    def test_outro_append(self):
+        import subprocess
+        from backend.services.hook_library import _dur, append_outro
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg missing")
+        d = tempfile.mkdtemp()
+        try:
+            clip, outro = os.path.join(d, "c.mp4"), os.path.join(d, "o.mp4")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=180x320:rate=30:duration=4",
+                            "-f", "lavfi", "-i", "sine=d=4", "-shortest", "-c:v", "libx264", "-c:a", "aac", clip], check=True)
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2",
+                            "-c:v", "libx264", outro], check=True)        # landscape, no audio
+            self.assertTrue(append_outro(clip, outro))
+            self.assertAlmostEqual(_dur(__import__("pathlib").Path(clip)), 6.0, delta=0.25)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)

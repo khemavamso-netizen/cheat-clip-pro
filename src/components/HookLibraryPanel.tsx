@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Film, Trash2, Upload } from 'lucide-react';
+import { Film, Link2, Pencil, Trash2, Upload } from 'lucide-react';
+import HookEditModal, { type HookEditLabels } from './HookEditModal';
 import { loadHookProjects, type HookProject } from '../utils/hookLibrary';
 
 export interface HookLibraryLabels {
@@ -13,6 +14,16 @@ export interface HookLibraryLabels {
   empty: string;
   maxSec: string;
   fromClipHint: string;
+  fromLink: string;
+  linkPlaceholder: string;
+  linkStart: string;
+  linkLength: string;
+  linkAdd: string;
+  linkAdding: string;
+  linkFailed: string;
+  linkAdded: string;
+  edit: string;
+  editor: HookEditLabels;
 }
 
 /** Hook videos per project, and which one (or a random one) goes in front of every clip. */
@@ -27,6 +38,12 @@ export default function HookLibraryPanel({ labels, mode, project, file, maxSec, 
   const [projects, setProjects] = useState<HookProject[]>([]);
   const [busy, setBusy] = useState(false);
   const [newName, setNewName] = useState('');
+  const [link, setLink] = useState('');
+  const [linkStart, setLinkStart] = useState('0:00');
+  const [linkLen, setLinkLen] = useState(3);
+  const [linkNote, setLinkNote] = useState('');
+  const [editing, setEditing] = useState<string | null>(null);
+  const [rev, setRev] = useState(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const reload = useCallback(() => loadHookProjects().then(setProjects), []);
@@ -55,6 +72,32 @@ export default function HookLibraryPanel({ labels, mode, project, file, maxSec, 
       setBusy(false);
     }
   };
+  const addFromLink = async () => {
+    const target = (newName.trim() || project).trim();
+    const parts = linkStart.trim().split(':').map(Number);
+    const start = parts.some((n) => Number.isNaN(n)) ? 0 : parts.reduce((a, n) => a * 60 + n, 0);
+    if (!link.trim() || !target) return;
+    setBusy(true);
+    setLinkNote('');
+    try {
+      const r = await fetch('/api/hook-library/from-source', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_url: link.trim(), start, end: start + linkLen, project: target, name: `hook ${linkStart.replace(':', '.')}` }),
+      });
+      if (!r.ok) throw new Error();
+      onChange({ project: target });
+      setNewName('');
+      setLink('');
+      setLinkNote(labels.linkAdded);
+      await reload();
+    } catch {
+      setLinkNote(labels.linkFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const remove = async (name: string) => {
     await fetch(`/api/hook-library/${encodeURIComponent(project)}/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (file === name) onChange({ file: '' });
@@ -83,14 +126,29 @@ export default function HookLibraryPanel({ labels, mode, project, file, maxSec, 
         </button>
         <input ref={fileRef} type="file" accept="video/*" multiple hidden onChange={(e) => { upload(e.target.files); e.target.value = ''; }} />
       </div>
+      <div className="hook-library-row hook-library-link">
+        <Link2 size={13} /> {labels.fromLink}
+        <input value={link} onChange={(e) => setLink(e.target.value)} placeholder={labels.linkPlaceholder} />
+        <label>{labels.linkStart} <input value={linkStart} onChange={(e) => setLinkStart(e.target.value)} style={{ width: 64 }} /></label>
+        <label>{labels.linkLength}
+          <select value={linkLen} onChange={(e) => setLinkLen(Number(e.target.value))}>
+            {[2, 3, 4, 5, 6, 8].map((n) => <option key={n} value={n}>{n}s</option>)}
+          </select>
+        </label>
+        <button type="button" className="ai-btn" disabled={busy || !link.trim() || !(newName.trim() || project)} onClick={addFromLink}>
+          {busy ? labels.linkAdding : labels.linkAdd}
+        </button>
+        {linkNote && <small>{linkNote}</small>}
+      </div>
       {project && (current?.items.length ? (
         <div className="hook-library-items">
           {current.items.map((it) => (
             <div key={it.name} className={`hook-library-item ${mode === 'pick' && file === it.name ? 'is-picked' : ''}`}
               onClick={() => onChange({ mode: 'pick', file: it.name })}>
-              <video src={`/api/hook-library/file/${encodeURIComponent(project)}/${encodeURIComponent(it.name)}`} muted preload="metadata"
+              <video src={`/api/hook-library/file/${encodeURIComponent(project)}/${encodeURIComponent(it.name)}?v=${rev}`} muted preload="metadata"
                 onMouseEnter={(e) => e.currentTarget.play().catch(() => {})} onMouseLeave={(e) => { e.currentTarget.pause(); e.currentTarget.currentTime = 0; }} />
               <small title={it.name}>{it.name} · {it.duration.toFixed(1)}s</small>
+              <button type="button" className="ai-ghost-btn hook-item-edit" onClick={(e) => { e.stopPropagation(); setEditing(it.name); }} aria-label={labels.edit} title={labels.edit}><Pencil size={12} /></button>
               <button type="button" className="ai-ghost-btn" onClick={(e) => { e.stopPropagation(); remove(it.name); }} aria-label="Delete"><Trash2 size={12} /></button>
             </div>
           ))}
@@ -103,6 +161,16 @@ export default function HookLibraryPanel({ labels, mode, project, file, maxSec, 
         </label>
       )}
       <small className="hook-library-empty">{labels.fromClipHint}</small>
+      {editing && current?.items.find((x) => x.name === editing) && (
+        <HookEditModal project={project} item={current.items.find((x) => x.name === editing)!} labels={labels.editor}
+          onClose={() => setEditing(null)}
+          onSaved={(newName) => {
+            if (file === editing && newName !== editing) onChange({ file: newName });
+            setEditing(null);
+            setRev((n) => n + 1);
+            reload();
+          }} />
+      )}
     </div>
   );
 }

@@ -1732,6 +1732,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                         provenTags: t.results.provenTags,
                                         addQuestion: t.results.addQuestion,
                                         addingQuestion: t.results.addingQuestion,
+                                        bannedNote: t.results.bannedNote,
                                         copy: t.results.copyPostReady,
                                         copyTooltip: t.results.copyCaptionTooltip,
                                         platforms: t.results.postPlatforms,

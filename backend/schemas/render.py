@@ -99,6 +99,10 @@ class RenderSettingsModel(BaseModel):
     hook_video_project: Optional[str] = None
     hook_video_file: Optional[str] = None
     hook_video_max_sec: float = 4.0
+    hook_max_pct: Optional[float] = None    # campaign rule: hook (video + cold open) at most N % of the clip
+    outro_video_project: Optional[str] = None   # closing bumper from the library (e.g. a film's release-date bumper)
+    outro_video_file: Optional[str] = None
+    banned_phrases: List[str] = []     # campaign: words AI-written text must never use
     blur_bystanders: bool = False      # blur faces much smaller than the speakers' (audience, passers-by)
     end_question: bool = False         # a question in the last seconds that invites comments
     loop_ending: bool = False          # last 0.4 s cross-fades into the first frame: seamless replay

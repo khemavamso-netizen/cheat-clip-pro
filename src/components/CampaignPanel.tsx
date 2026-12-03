@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { parseBrief } from '../utils/briefParser';
 import { useLanguage } from '../locales';
 import type { CampaignPreset } from '../utils/campaignPresets';
 import {
   loadPresets, savePresets, getActiveId, setActiveId, newPreset, MARKETPLACE_DEFAULTS, POST_PLATFORM_IDS,
-  estimateEarnings, formatMoney, type Marketplace,
+  estimateEarnings, formatMoney, mergeServerPresets, type Marketplace,
 } from '../utils/campaignPresets';
 
 const MAX_LOGO_BYTES = 600 * 1024;
@@ -19,6 +20,12 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
   const [draft, setDraft] = useState<CampaignPreset | null>(null);
   const [error, setError] = useState('');
   const [calcViews, setCalcViews] = useState(50000);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  // presets prepared on this computer (backend/data/campaign_presets.json) show up in every browser
+  useEffect(() => {
+    mergeServerPresets().then((n) => { if (n) setPresets(loadPresets()); });
+  }, []);
   const active = presets.find((p) => p.id === activeId) || null;
   const est = estimateEarnings(calcViews, active);
 
@@ -70,6 +77,7 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
           {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
         <button type="button" className="pill-btn" disabled={disabled} onClick={() => setDraft(newPreset())}>{c.new}</button>
+        <button type="button" className="pill-btn" disabled={disabled} onClick={() => setPasteOpen((v) => !v)}>{c.pasteBrief}</button>
         {activeId && (
           <button type="button" className="pill-btn" disabled={disabled}
             onClick={() => setDraft({ ...(presets.find((p) => p.id === activeId) as CampaignPreset) })}>{c.edit}</button>
@@ -93,6 +101,17 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
         </div>
       ) : null}
 
+      {pasteOpen && !draft && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+          <small style={{ color: 'var(--text-secondary)' }}>{c.pasteBriefHint}</small>
+          <textarea className="form-input" rows={6} value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder={c.pasteBriefPlaceholder} />
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
+            <button type="button" className="pill-btn active" disabled={!pasteText.trim()}
+              onClick={() => { setDraft(parseBrief(pasteText)); setPasteOpen(false); setPasteText(''); }}>{c.pasteBriefGo}</button>
+            <button type="button" className="pill-btn" onClick={() => { setPasteOpen(false); setPasteText(''); }}>{c.cancel}</button>
+          </div>
+        </div>
+      )}
       {draft && (
         <div className="campaign-editor" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.75rem', border: '1px solid var(--border, #333)', borderRadius: 10 }}>
           <div style={field}><span style={lbl}>{c.marketplace}</span>
@@ -174,6 +193,7 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
             <label><input type="checkbox" checked={draft.aiAllowed !== false} onChange={(e) => setDraft({ ...draft, aiAllowed: e.target.checked })} /> {c.aiAllowed}</label>
             <label><input type="checkbox" checked={Boolean(draft.requireLogo)} onChange={(e) => setDraft({ ...draft, requireLogo: e.target.checked })} /> {c.requireLogo}</label>
             <label><input type="checkbox" checked={Boolean(draft.requireSound)} onChange={(e) => setDraft({ ...draft, requireSound: e.target.checked })} /> {c.requireSound}</label>
+            <label><input type="checkbox" checked={Boolean(draft.requireOutro)} onChange={(e) => setDraft({ ...draft, requireOutro: e.target.checked })} /> {c.requireOutro}</label>
           </div>
           <div style={field}><span style={lbl}>{c.hashtags}</span>
             <input className="form-input" value={draft.hashtags} placeholder="#brand #campaign"
@@ -181,6 +201,21 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
           <div style={field}><span style={lbl}>{c.tagAccounts}</span>
             <input className="form-input" value={draft.tagAccounts} placeholder="@brand @clippo.id"
               onChange={(e) => setDraft({ ...draft, tagAccounts: e.target.value })} /></div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {(['tiktok', 'reels', 'shorts'] as const).map((pl) => (
+              <div key={pl} style={{ ...field, flex: '1 1 150px' }}><span style={lbl}>{c.tagOn(c.tagPlatformNames[pl])}</span>
+                <input className="form-input" value={draft.tagAccountsByPlatform?.[pl] || ''} placeholder="@akun"
+                  onChange={(e) => setDraft({ ...draft, tagAccountsByPlatform: { ...(draft.tagAccountsByPlatform || {}), [pl]: e.target.value } })} /></div>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div style={{ ...field, flex: '0 0 140px' }}><span style={lbl}>{c.hookMaxPct}</span>
+              <input className="form-input" type="number" min={0} max={100} value={draft.hookMaxPct ?? ''} placeholder="20"
+                onChange={(e) => setDraft({ ...draft, hookMaxPct: num(e.target.value) })} /></div>
+            <div style={{ ...field, flex: '1 1 240px' }}><span style={lbl}>{c.bannedPhrases}</span>
+              <input className="form-input" value={draft.bannedPhrases || ''} placeholder={c.bannedPlaceholder}
+                onChange={(e) => setDraft({ ...draft, bannedPhrases: e.target.value })} /></div>
+          </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <div style={{ ...field, flex: 3 }}><span style={lbl}>{c.ctaText}</span>
               <input className="form-input" value={draft.ctaText} maxLength={80} placeholder={c.ctaPlaceholder}

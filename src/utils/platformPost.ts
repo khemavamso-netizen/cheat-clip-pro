@@ -40,7 +40,7 @@ const CTA = {
  */
 export function buildPlatformPost(c: ViralClip, platform: PostPlatform, uiLang: 'id' | 'en' = 'id',
   campaign: CampaignPreset | null = null): string {
-  const must = mandatoryTags(campaign);
+  const must = mandatoryTags(campaign, platform === 'reels' ? 'reels' : platform === 'shorts' ? 'shorts' : platform === 'tiktok' ? 'tiktok' : 'all');
   if (platform === 'all') {
     const base = buildPostText(c.caption_suggestion, c.hashtag_suggestion);
     const missing = must.filter((m) => !base.toLowerCase().includes(m.toLowerCase()));

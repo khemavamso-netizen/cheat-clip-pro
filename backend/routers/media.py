@@ -462,7 +462,8 @@ async def comment_question_ep(payload: dict, http_request: Request):
             engine = None
     q = None
     if engine:
-        q = parse_question(await ask_engine(engine, question_prompt(str(payload.get("title") or ""), str(payload.get("text") or ""), lang), timeout=45) or "")
+        avoid = [str(x)[:60] for x in (payload.get("avoid") or []) if str(x).strip()][:40]
+        q = parse_question(await ask_engine(engine, question_prompt(str(payload.get("title") or ""), str(payload.get("text") or ""), lang, avoid), timeout=45) or "")
     return {"question": q or fallback_question(lang), "source": "ai" if q else "fallback"}
 
 
@@ -550,6 +551,19 @@ async def broll_library_file(name: str):
     return FileResponse(str(path))
 
 
+@router.get("/api/campaign-presets")
+async def campaign_presets():
+    """Campaign presets kept on this computer (backend/data/campaign_presets.json); the app merges them in."""
+    import json
+    from backend.services.channel_watch import DATA as CH
+    path = CH.parent / "campaign_presets.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {"presets": data if isinstance(data, list) else []}
+    except Exception:
+        return {"presets": []}
+
+
 @router.get("/api/hook-library")
 async def hook_library_list():
     """Hook videos grouped by project."""
@@ -569,7 +583,7 @@ async def hook_library_upload(project: str = Form(...), file: UploadFile = File(
 @router.post("/api/hook-library/from-source")
 async def hook_library_from_source(payload: dict):
     """Saves a few seconds of any analysed video (start/end) as a hook in a project."""
-    from backend.services.hook_library import MAX_HOOK_SEC, save_from_file
+    from backend.services.hook_library import MAX_CLIP_SEC as MAX_HOOK_SEC, save_from_file
     from backend.video_engine import download_clip_segment
     source = str(payload.get("source_url") or "").strip()
     start, end = float(payload.get("start") or 0), float(payload.get("end") or 0)
@@ -589,12 +603,24 @@ async def hook_library_from_source(payload: dict):
 
 @router.delete("/api/hook-library/{project}/{name}")
 async def hook_library_delete(project: str, name: str):
-    from backend.services.hook_library import resolve
-    path = resolve(project, name)
-    if not path:
+    from backend.services.hook_library import remove_hook
+    deleted = await asyncio.to_thread(remove_hook, project, name)
+    if not deleted:
         raise HTTPException(status_code=404, detail="Not found")
-    path.unlink()
-    return {"deleted": path.name}
+    return {"deleted": deleted}
+
+
+@router.patch("/api/hook-library/{project}/{name}")
+async def hook_library_edit(project: str, name: str, payload: dict):
+    """Trim / mute / rename / crop focus of one hook video."""
+    from backend.services.hook_library import edit_hook
+    num = lambda k: float(payload[k]) if payload.get(k) is not None else None
+    out = await asyncio.to_thread(edit_hook, project, name, num("start"), num("end"),
+                                  payload.get("mute") if payload.get("mute") is not None else None,
+                                  str(payload.get("rename") or "") or None, num("focus"))
+    if not out:
+        raise HTTPException(status_code=400, detail="Could not edit this hook")
+    return out
 
 
 @router.get("/api/hook-library/file/{project}/{name}")

@@ -1,4 +1,4 @@
-export interface HookProject { project: string; items: { name: string; size: number; duration: number }[] }
+export interface HookProject { project: string; items: { name: string; size: number; duration: number; focus?: number; muted?: boolean }[] }
 
 export async function loadHookProjects(): Promise<HookProject[]> {
   try {

@@ -33,6 +33,7 @@ import StylePresets from './StylePresets';
 import AlgoCheckPanel from './AlgoCheckPanel';
 import PostingCalendar from './PostingCalendar';
 import HookLibraryPanel from './HookLibraryPanel';
+import OutroPicker from './OutroPicker';
 import { toAlgoPlatform } from '../utils/platformAlgo';
 import { applyWordFixes, getWordFixes, removeWordFix, setWordFix } from '../utils/wordFixes';
 import type {
@@ -329,6 +330,8 @@ export interface StudioPreferences {
   hookVideoProject?: string;
   hookVideoFile?: string;
   hookVideoMaxSec?: number;
+  outroVideoProject?: string;
+  outroVideoFile?: string;
   endTeaser?: boolean;
   seriesMode?: boolean;
   autoCover?: boolean;
@@ -448,6 +451,8 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   hookVideoProject: '',
   hookVideoFile: '',
   hookVideoMaxSec: 4,
+  outroVideoProject: '',
+  outroVideoFile: '',
   endTeaser: false,
   seriesMode: false,
   autoCover: false,
@@ -663,6 +668,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [hookVideoProject, setHookVideoProject] = useState<string>(() => getSavedStudioPreferences().hookVideoProject ?? '');
   const [hookVideoFile, setHookVideoFile] = useState<string>(() => getSavedStudioPreferences().hookVideoFile ?? '');
   const [hookVideoMaxSec, setHookVideoMaxSec] = useState<number>(() => getSavedStudioPreferences().hookVideoMaxSec ?? 4);
+  const [outroVideoProject, setOutroVideoProject] = useState<string>(() => getSavedStudioPreferences().outroVideoProject ?? '');
+  const [outroVideoFile, setOutroVideoFile] = useState<string>(() => getSavedStudioPreferences().outroVideoFile ?? '');
   const [endTeaser, setEndTeaser] = useState<boolean>(() => getSavedStudioPreferences().endTeaser ?? false);
   const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
   const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
@@ -2248,6 +2255,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hookVideoProject,
       hookVideoFile,
       hookVideoMaxSec,
+      outroVideoProject,
+      outroVideoFile,
       endTeaser,
       seriesMode,
       autoCover,
@@ -2337,6 +2346,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     hookVideoProject,
     hookVideoFile,
     hookVideoMaxSec,
+    outroVideoProject,
+    outroVideoFile,
     endTeaser,
     seriesMode,
     autoCover,
@@ -2498,8 +2509,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     // Campaign rules: durations, logo, song, AI, start date (confirm before rendering a clip that would be rejected)
     const campaign = getActivePreset();
     const aiBlocked = campaign?.aiAllowed === false;
-    const issues = checkRenderAgainstCampaign(campaign, withSeries, {
+    const issues = checkRenderAgainstCampaign(campaign, withSeries.map((c) => ({ ...c, text: `${c.caption_suggestion || ''} ${c.transcript || ''}` })), {
       aiVisuals: aiBroll && brollSource !== 'library', hasBgm: Boolean(bgmFilePath),
+      hasOutro: Boolean(outroVideoProject && outroVideoFile),
+      hookSeconds: hookVideoMode !== 'off' && hookVideoProject ? hookVideoMaxSec : 0,
     });
     if (issues.length && !overrides?.auto) {
       const lines = issues.map((x) => `${x.level === 'error' ? '✖' : '⚠'} ${t.studio.campaignIssues[x.code as keyof typeof t.studio.campaignIssues] || x.code}${x.detail ? ` — ${x.detail}` : ''}`);
@@ -2609,6 +2622,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hookVideoProject,
       hookVideoFile,
       hookVideoMaxSec,
+      outroVideoProject,
+      outroVideoFile,
       endTeaser: endTeaser || seriesOn,
       seriesMode: seriesOn,
       autoCover,
@@ -3357,6 +3372,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             <div className="group-header">
               <span className="group-title">{t.studio.finishingTitle}</span>
             </div>
+            <OutroPicker labels={t.studio.outro} project={outroVideoProject} file={outroVideoFile}
+              required={Boolean(getActivePreset()?.requireOutro)}
+              onChange={(p) => { if (p.project !== undefined) setOutroVideoProject(p.project); if (p.file !== undefined) setOutroVideoFile(p.file); }} />
             <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
               <button type="button" className={`pill-btn ${progressBar ? 'active' : ''}`} onClick={() => setProgressBar(v => !v)} title={t.studio.progressBarHint}>{t.studio.progressBar}</button>
               <button type="button" className={`pill-btn ${loopEnding ? 'active' : ''}`} onClick={() => setLoopEnding(v => !v)} title={t.studio.loopEndingHint}>{t.studio.loopEnding}</button>

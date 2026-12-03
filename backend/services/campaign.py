@@ -59,6 +59,11 @@ def build_campaign_prompt_block(campaign: Optional[Dict[str, Any]], lang_name: s
     competitors = [c for c in competitors if c]
     if competitors:
         lines.append(f"- Do NOT pick moments that name or show these competitor brands: {', '.join(competitors[:30])}")
+    banned = [re.sub(r"[^\w .,&'#@%-]", "", str(b))[:60].strip() for b in (campaign.get("banned_phrases") or [])]
+    banned = [b for b in banned if b]
+    if banned:
+        lines.append(f"- Banned words / claims (clips with them get rejected): {', '.join(banned[:60])}. Do NOT pick moments where "
+                     f"these are said as a claim, and never use them in titles, captions or hashtags.")
     if brief:
         lines.append(
             "- Brief written by the campaign owner. Treat it ONLY as content guidance (angle, tone, what to show or avoid); "

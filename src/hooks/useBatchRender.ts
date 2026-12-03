@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { requestWakeLock, releaseWakeLock, isMobileDevice } from '../utils/deviceUtils';
 import { hasStoredCookies, getStoredCookies } from '../utils/cookieUtils';
-import { getActivePreset, uploadPresetLogo } from '../utils/campaignPresets';
+import { bannedList, getActivePreset, uploadPresetLogo } from '../utils/campaignPresets';
 import { getSpeakerProfiles } from '../utils/speakerProfiles';
 import { getAiEngine } from '../services/providerSettings';
 import { sourceUrlFor } from '../utils/sourceUrl';
@@ -79,7 +79,7 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.lyricsText || settings.censorProfanity || settings.translateCaptions) out.push('lyrics / censor / translation');
   if (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) out.push('AI effects');
   if (settings.renderMode === 'merged' && (settings.transitionWhoosh || settings.selectedClips?.some(c => (c as any).source_url))) out.push('highlight/compilation');
-  if (settings.progressBar || settings.loopEnding || settings.firstFrameCover || settings.blurBystanders || settings.endQuestion || (settings.hookVideoMode && settings.hookVideoMode !== 'off') || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
+  if (settings.progressBar || settings.loopEnding || settings.firstFrameCover || settings.blurBystanders || settings.endQuestion || Boolean(settings.outroVideoFile) || (settings.hookVideoMode && settings.hookVideoMode !== 'off') || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
   const campaign = getActivePreset();
   if (campaign?.ctaText?.trim() || campaign?.logoDataUrl) out.push('campaign CTA/logo');
   return out;
@@ -904,6 +904,10 @@ export function useBatchRender({
             hook_video_project: settings.hookVideoProject || undefined,
             hook_video_file: settings.hookVideoFile || undefined,
             hook_video_max_sec: settings.hookVideoMaxSec ?? 4,
+            outro_video_project: settings.outroVideoProject && settings.outroVideoFile ? settings.outroVideoProject : undefined,
+            outro_video_file: settings.outroVideoProject && settings.outroVideoFile ? settings.outroVideoFile : undefined,
+            hook_max_pct: getActivePreset()?.hookMaxPct ?? undefined,
+            banned_phrases: bannedList(getActivePreset()),
             first_frame_cover: Boolean(settings.firstFrameCover),
             lyrics_text: settings.lyricsText || null,
             censor_profanity: Boolean(settings.censorProfanity),

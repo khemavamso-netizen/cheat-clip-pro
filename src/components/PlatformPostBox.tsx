@@ -5,13 +5,13 @@ import { rememberCaption } from '../utils/postTracker';
 import { getAiEngine } from '../services/providerSettings';
 import type { ViralClip } from '../types';
 import { buildPlatformPost, POST_PLATFORMS, type PostPlatform } from '../utils/platformPost';
-import { getActivePreset } from '../utils/campaignPresets';
+import { bannedList, findBanned, getActivePreset } from '../utils/campaignPresets';
 
 interface Props {
   clip: ViralClip;
   uiLang: 'id' | 'en';
   labels: { caption: string; copy: string; copyTooltip: string; platforms: Record<PostPlatform, string>; campaignNote?: (name: string) => string;
-    provenTags?: string; addQuestion?: string; addingQuestion?: string };
+    provenTags?: string; addQuestion?: string; addingQuestion?: string; bannedNote?: (words: string) => string };
   onCopy: (text: string, label: string) => void;
 }
 
@@ -37,7 +37,7 @@ export default function PlatformPostBox({ clip, uiLang, labels, onCopy }: Props)
     try {
       const r = await fetch('/api/comment-question', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: clip.title_suggestion || clip.title, text: clip.transcript || '', lang: uiLang, engine: getAiEngine() }),
+        body: JSON.stringify({ title: clip.title_suggestion || clip.title, text: clip.transcript || '', lang: uiLang, engine: getAiEngine(), avoid: bannedList(campaign) }),
       });
       if (r.ok) setQuestion((await r.json()).question || '');
     } finally {
@@ -82,6 +82,9 @@ export default function PlatformPostBox({ clip, uiLang, labels, onCopy }: Props)
           </span>
         )}
       </div>
+      {campaign && findBanned(text, campaign).length > 0 && labels.bannedNote && (
+        <p className="platform-post-note platform-post-banned">⚠ {labels.bannedNote(findBanned(text, campaign).join(', '))}</p>
+      )}
       {campaign && labels.campaignNote && <p className="platform-post-note">{labels.campaignNote(campaign.name)}</p>}
     </div>
   );

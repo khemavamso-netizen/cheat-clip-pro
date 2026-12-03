@@ -35,6 +35,12 @@ def _ts(t: float) -> str:
     return f"{int(h)}:{int(m):02d}:{s:05.2f}"
 
 
+def _avoid(words: Sequence[str]) -> str:
+    """Campaign rule for AI-written text (e.g. finance campaigns: no promised profits)."""
+    ws = [str(w).strip() for w in (words or []) if str(w).strip()][:40]
+    return ("Never use these words or claims (the campaign rejects them): " + ", ".join(ws) + ".\n") if ws else ""
+
+
 def _clean(s: str, n: int) -> str:
     s = re.sub(r"[{}\\]", "", str(s or "")).strip()
     return s[:n]
@@ -42,7 +48,7 @@ def _clean(s: str, n: int) -> str:
 
 # ── headline card ────────────────────────────────────────────────────────────────────────────────
 
-def headline_prompt(title: str, text: str, lang: str, speaker: str = "") -> str:
+def headline_prompt(title: str, text: str, lang: str, speaker: str = "", avoid: Sequence[str] = ()) -> str:
     lang_name = "Indonesian" if lang == "id" else "English"
     return (
         "Write an on-screen news-style headline card for a short video clip (TikTok / Reels / Shorts).\n"
@@ -51,7 +57,8 @@ def headline_prompt(title: str, text: str, lang: str, speaker: str = "") -> str:
         "- kicker: 2-4 words, punchy, the hook (e.g. a warning or a claim)\n"
         "- highlight: 2-4 words, the key phrase that completes the kicker\n"
         "- context: one sentence, max 12 words: who says what (use the speaker's name if known)\n"
-        "No emojis, no hashtags, no quotes around the text.\n"
+        "No emojis, no hashtags, no quotes around the text. The transcript comes from speech recognition: fix misheard words using the title; if unsure about a name, leave it out instead of guessing.\n"
+        + _avoid(avoid) +
         'Reply with JSON only: {"kicker": "...", "highlight": "...", "context": "..."}'
     )
 
@@ -100,14 +107,126 @@ def headline_events(h: Dict[str, str], seconds: float, font: str, x: int = 150, 
     return styles + events
 
 
+# ── narrative headline: one third-person sentence on a white block (youth-media caption style) ──
+def narrative_prompt(title: str, text: str, lang: str, speaker: str = "", avoid: Sequence[str] = ()) -> str:
+    lang_name = "Indonesian (casual, like Indonesian media captions)" if lang == "id" else "English (casual)"
+    return (
+        "Write the on-screen headline sentence for a short video clip, the way Indonesian youth media accounts do: "
+        "ONE sentence in third person that says who does what and makes people curious, e.g. "
+        "'Cowok ini jelasin kenapa ...', 'Momen <name> cerita soal ...', 'Pakar ini bongkar alasan ...'.\n"
+        f"Clip title: {title}\nSpeaker (if known): {speaker or 'unknown'}\nWhat is said:\n---\n{text[:2500]}\n---\n"
+        f"In {lang_name}, 8-13 words, sentence case (not all caps), ends with a period, no emojis, no hashtags. "
+        "The transcript comes from speech recognition: fix misheard words using the title; if unsure about a name, leave it out instead of guessing.\n"
+        + _avoid(avoid) +
+        'Reply with JSON only: {"sentence": "..."}'
+    )
+
+def parse_narrative(raw: str) -> Optional[str]:
+    import json
+    m = re.search(r"\{.*\}", raw or "", re.S)
+    if not m:
+        return None
+    try:
+        s = str(json.loads(m.group(0)).get("sentence") or "").strip()
+    except Exception:
+        return None
+    s = re.sub(r"[{}\\]", "", s)[:160]
+    if not s:
+        return None
+    return s if s[-1] in ".!?" else s + "."
+
+def fallback_narrative(title: str) -> str:
+    t = re.sub(r"\s+", " ", str(title or "")).strip()
+    if not t:
+        return ""
+    t = t[0].upper() + t[1:].lower() if t.isupper() else t
+    return t if t[-1] in ".!?" else t + "."
+
+FONT_FILES = {
+    "Helvetica Neue": ["/System/Library/Fonts/HelveticaNeue.ttc"],
+    "Arial": ["/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf", "C:/Windows/Fonts/arial.ttf"],
+}
+
+
+def _measure(font: str, size: int):
+    try:
+        from PIL import ImageFont
+        for path in FONT_FILES.get(font, []) + FONT_FILES["Arial"]:
+            try:
+                f = ImageFont.truetype(path, size)
+                return lambda t: f.getlength(t)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return lambda t: len(t) * size * 0.5          # rough fallback
+
+
+def fit_lines(sentence: str, width: int, font: str):
+    """Biggest size (118..72) whose greedy wrap fits in 4 lines of `width` px; lines fill the width."""
+    words = sentence.split()
+    for size in range(118, 70, -6):
+        w = _measure(font, size)
+        lines, cur = [], ""
+        for word in words:
+            test = f"{cur} {word}".strip()
+            if w(test) <= width:
+                cur = test
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = word
+        if cur:
+            lines.append(cur)
+        if len(lines) <= 4:
+            return size, lines
+    return 72, lines[:5]
+
+
+def narrative_events(sentence: str, seconds: float, font: str = "Helvetica Neue", handle: Optional[str] = None,
+                     y_bottom: int = 1690, canvas_w: int = 1080) -> List[str]:
+    """One solid white block, nearly full width, big light sans text, a soft grey fade at the bottom and
+    (optional) the creator's handle bold at the bottom-right: the youth-media "headline sentence" card."""
+    margin, pad = 28, 18
+    size, lines = fit_lines(sentence, canvas_w - 2 * margin - 24, font)
+    if not lines:
+        return []
+    line_h = int(size * 1.14)
+    brand_h = 92 if handle else 30
+    box_h = pad + line_h * len(lines) + brand_h
+    x0, x1 = margin, canvas_w - margin
+    y0 = y_bottom - box_h
+    end = _ts(max(1.0, seconds))
+    styles = [
+        f"Style: NarrText,{font},{size},&H00141414,&H00141414,&H00000000,&H00000000,0,0,0,0,100,100,1,0,1,0,0,7,0,0,0,1",
+        "Style: NarrBox,Arial,20,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1",
+        "Style: NarrBrand,Bebas Neue,78,&H00141414,&H00141414,&H00000000,&H00000000,0,0,0,0,100,100,2,0,1,0,0,9,0,0,0,1",
+    ]
+    w, h = x1 - x0, box_h
+    ev = [f"Dialogue: 6,0:00:00.00,{end},NarrBox,,0,0,0,,{{\\an7\\pos({x0},{y0})\\p1}}m 0 0 l {w} 0 l {w} {h} l 0 {h}{{\\p0}}"]
+    # soft grey fade over the bottom of the block (stacked translucent bands)
+    fade_h = min(170, h // 3)
+    for i in range(10):
+        band_y = y0 + h - fade_h + i * fade_h // 10
+        alpha = 0xF6 - i * 0x0B
+        ev.append(f"Dialogue: 6,0:00:00.00,{end},NarrBox,,0,0,0,,{{\\an7\\pos({x0},{band_y})\\c&H00B4B4B4&\\alpha&H{alpha:02X}&\\p1}}m 0 0 l {w} 0 l {w} {h - (band_y - y0)} l 0 {h - (band_y - y0)}{{\\p0}}")
+    ty = y0 + pad - int(size * 0.12)
+    for i, line in enumerate(lines):
+        ev.append(f"Dialogue: 7,0:00:00.00,{end},NarrText,,0,0,0,,{{\\an7\\pos({x0 + 12},{ty + i * line_h})}}{line}")
+    if handle:
+        ev.append(f"Dialogue: 7,0:00:00.00,{end},NarrBrand,,0,0,0,,{{\\an3\\pos({x1 - 14},{y_bottom - 8})}}{handle.upper().lstrip('@')}")
+    return styles + ev
+
+
 # ── comment question ─────────────────────────────────────────────────────────────────────────────
 
-def question_prompt(title: str, text: str, lang: str) -> str:
+def question_prompt(title: str, text: str, lang: str, avoid: Sequence[str] = ()) -> str:
     lang_name = "Indonesian (casual, like a TikTok caption)" if lang == "id" else "English (casual)"
     return (
         "Write ONE short question to show at the end of a short video and in its caption, so viewers comment their "
         "opinion or experience. It must be about this clip's topic, easy to answer, max 10 words, no hashtags or emojis.\n"
         f"Clip title: {title}\nWhat is said:\n---\n{text[:2500]}\n---\nIn {lang_name}.\n"
+        + _avoid(avoid) +
         'Reply with JSON only: {"question": "..."}'
     )
 

@@ -179,13 +179,15 @@ export interface RenderSettings {
   zoomStrength?: number;
   audioCleanup?: AudioCleanupLevel;
   /** Hook intro card style (text is computed per clip as `hook_intro_text`) and cold open; server renderer. */
-  hookIntroStyle?: 'off' | 'quote' | 'title' | 'teaser' | 'headline' | 'custom';
+  hookIntroStyle?: 'off' | 'quote' | 'title' | 'teaser' | 'headline' | 'narrative' | 'custom';
   blurBystanders?: boolean;
   endQuestion?: boolean;
   hookVideoMode?: 'off' | 'random' | 'pick';
   hookVideoProject?: string;
   hookVideoFile?: string;
   hookVideoMaxSec?: number;
+  outroVideoProject?: string;
+  outroVideoFile?: string;
   hookIntroSeconds?: number;
   coldOpen?: boolean;
   coldOpenSeconds?: number;

@@ -558,7 +558,62 @@ async def render_single_batch_clip(
             # no hook card: the clip title, big, for the first 1.2 s
             hook_text = str(display_title or clip.get("title_suggestion") or clip.get("title") or "").strip()
             hook_style, hook_secs = "title", 1.2
-        if hook_style == "headline":
+        # Hook video from the project's library: chosen now, so the text hook card can go on top of it (and
+        # the clip itself stays clean). No video in the project -> the text hook goes into the clip as usual.
+        hook_video_file = None
+        hook_len = float(getattr(settings, "hook_video_max_sec", 4.0) or 4.0)
+        hook_pct = getattr(settings, "hook_max_pct", None)
+        if hook_pct:
+            # campaign rule ("hook at most 20 % of the video"): measured against the clip itself, to stay safe
+            hook_len = min(hook_len, duration_sec * float(hook_pct) / 100.0)
+        hv_mode = str(getattr(settings, "hook_video_mode", "off") or "off").lower()
+        if hv_mode in ("pick", "random") and getattr(settings, "hook_video_project", None):
+            try:
+                from backend.services.hook_library import pick
+                hook_video_file = pick(settings.hook_video_project, hv_mode, getattr(settings, "hook_video_file", "") or "",
+                                       seed=hash((batch_id, idx, str(clip.get("variant") or ""))))
+            except Exception as pick_err:
+                logger.warning(f"Hook video pick failed: {pick_err}")
+            if hook_video_file and hook_len < 0.8:
+                logger.info(f"Clip {idx}: hook video skipped, the campaign allows only {hook_len:.1f}s of hook")
+                hook_video_file = None
+            if not hook_video_file:
+                logger.info(f"Clip {idx}: no hook video in project, using the text hook")
+        card_ass = None
+        if hook_video_file and hook_style not in ("off", "narrative") and (hook_text or hook_style == "headline"):
+            card_ass = str(TEMP_DIR / f"{batch_id}_clip_{idx}_hookcard.ass")
+            await asyncio.to_thread(
+                generate_ass_file,
+                words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                output_ass_path=card_ass, target_aspect_ratio=settings.aspect_ratio,
+                title_text=None, duration_seconds=hook_len, skip_title=True,
+            )
+
+        if hook_style == "narrative":
+            # one third-person sentence ("Cowok ini jelasin kenapa ...") on a white block, for the whole clip
+            from backend.video.engagement_text import (append_to_ass, fallback_narrative, narrative_events,
+                                                       narrative_prompt, parse_narrative)
+            sentence = str(clip.get("narrative") or "").strip() or None
+            if not sentence and getattr(settings, "ai_engine", None):
+                from backend.video.moments import ask_engine
+                spoken = " ".join(str(w.get("word", "")).strip() for w in (words or []))
+                sentence = parse_narrative(await ask_engine(settings.ai_engine, narrative_prompt(
+                    display_title or str(clip.get("title_suggestion") or clip.get("title") or ""), spoken, target_lang or "id",
+                    str(clip.get("speaker") or ""), avoid=list(getattr(settings, "banned_phrases", None) or [])), timeout=60) or "")
+            sentence = sentence or fallback_narrative(display_title or str(clip.get("title_suggestion") or clip.get("title") or ""))
+            if sentence:
+                if not ass_path:
+                    ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                    await asyncio.to_thread(
+                        generate_ass_file,
+                        words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                        output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                        title_text=None, duration_seconds=duration_sec, skip_title=True,
+                    )
+                handle = str(getattr(settings, "handle_text", "") or "").strip() or None
+                await asyncio.to_thread(append_to_ass, ass_path, narrative_events(sentence, duration_sec, "Helvetica Neue", handle))
+                clip_status["narrative"] = sentence
+        elif hook_style == "headline":
             # news-style headline card: kicker + highlighted key phrase + one line of context
             from backend.video.engagement_text import (append_to_ass, fallback_headline, headline_events,
                                                        headline_prompt, parse_headline)
@@ -567,10 +622,10 @@ async def render_single_batch_clip(
                 from backend.video.moments import ask_engine
                 spoken = " ".join(str(w.get("word", "")).strip() for w in (words or []))
                 head = parse_headline(await ask_engine(settings.ai_engine, headline_prompt(
-                    display_title or str(clip.get("title_suggestion") or ""), spoken, target_lang or "id",
-                    str(clip.get("speaker") or "")), timeout=60) or "")
+                    display_title or str(clip.get("title_suggestion") or clip.get("title") or ""), spoken, target_lang or "id",
+                    str(clip.get("speaker") or ""), avoid=list(getattr(settings, "banned_phrases", None) or [])), timeout=60) or "")
             head = head or fallback_headline(display_title or str(clip.get("title_suggestion") or clip.get("title") or ""))
-            if not ass_path:
+            if not ass_path and not card_ass:
                 ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
                 await asyncio.to_thread(
                     generate_ass_file,
@@ -578,13 +633,13 @@ async def render_single_batch_clip(
                     output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
                     title_text=None, duration_seconds=duration_sec, skip_title=True,
                 )
-            await asyncio.to_thread(append_to_ass, ass_path, headline_events(
-                head, min(duration_sec, max(hook_secs, 4.0)), settings.title_font or settings.caption_font or "Montserrat",
-                fade_in=0 if cover_frame else 160))
+            await asyncio.to_thread(append_to_ass, card_ass or ass_path, headline_events(
+                head, hook_len if card_ass else min(duration_sec, max(hook_secs, 4.0)),
+                settings.title_font or settings.caption_font or "Montserrat", fade_in=0 if cover_frame else 160))
             clip_status["headline"] = head
         elif hook_style != "off" and hook_text:
             from backend.video.hook_intro import append_hook_to_ass
-            if not ass_path:
+            if not ass_path and not card_ass:
                 ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
                 await asyncio.to_thread(
                     generate_ass_file,
@@ -593,7 +648,7 @@ async def render_single_batch_clip(
                     title_text=None, duration_seconds=duration_sec, skip_title=True,
                 )
             await asyncio.to_thread(
-                append_hook_to_ass, ass_path, hook_text, hook_secs,
+                append_hook_to_ass, card_ass or ass_path, hook_text, hook_len if card_ass else hook_secs,
                 settings.title_font or settings.caption_font or "Montserrat", 1920, 58.0, not cover_frame,
             )
 
@@ -636,7 +691,8 @@ async def render_single_batch_clip(
                 from backend.video.moments import ask_engine
                 spoken = " ".join(str(w.get("word", "")).strip() for w in (words or []))
                 question = parse_question(await ask_engine(settings.ai_engine, question_prompt(
-                    display_title or "", spoken, target_lang or "id"), timeout=45) or "")
+                    display_title or str(clip.get("title_suggestion") or clip.get("title") or ""), spoken, target_lang or "id",
+                    avoid=list(getattr(settings, "banned_phrases", None) or [])), timeout=45) or "")
             question = question or fallback_question(target_lang or "id")
             if not ass_path:
                 ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
@@ -778,15 +834,12 @@ async def render_single_batch_clip(
         clip_status["output_path"] = out_path
 
         # Hook video from the project's library in front of the clip (before the loop, so it loops into the hook)
-        hook_mode = str(getattr(settings, "hook_video_mode", "off") or "off").lower()
-        if hook_mode in ("pick", "random") and getattr(settings, "hook_video_project", None):
+        if hook_video_file:
             try:
-                from backend.services.hook_library import pick, prepend_hook
-                hook_file = pick(settings.hook_video_project, hook_mode, getattr(settings, "hook_video_file", "") or "",
-                                 seed=hash((batch_id, idx, str(clip.get("variant") or ""))))
-                hook_len = float(getattr(settings, "hook_video_max_sec", 4.0) or 4.0)
-                overlay = None
-                if bool(getattr(settings, "first_frame_cover", False)) and ass_path and os.path.exists(ass_path):
+                from backend.services.hook_library import prepend_hook
+                hook_file = hook_video_file
+                overlay = card_ass if card_ass and os.path.exists(card_ass) else None
+                if not overlay and bool(getattr(settings, "first_frame_cover", False)) and ass_path and os.path.exists(ass_path):
                     from backend.services.hook_library import cover_ass
                     overlay = cover_ass(ass_path, ass_path.replace(".ass", "_cover.ass"), hook_len)
                 from backend.video_engine import FONTS_DIR
@@ -796,8 +849,23 @@ async def render_single_batch_clip(
             except Exception as hook_err:
                 logger.warning(f"Hook video skipped: {hook_err}")
 
-        # Seamless loop: the end cross-fades into the first frame (before fingerprint / cover)
-        if bool(getattr(settings, "loop_ending", False)):
+        # Closing bumper / outro from the library (e.g. a film's release-date bumper the campaign requires)
+        outro_applied = False
+        if getattr(settings, "outro_video_project", None) and getattr(settings, "outro_video_file", None):
+            try:
+                from backend.services.hook_library import append_outro, resolve as resolve_hook
+                outro_file = resolve_hook(settings.outro_video_project, settings.outro_video_file)
+                if outro_file and await asyncio.to_thread(append_outro, out_path, str(outro_file)):
+                    outro_applied = True
+                    clip_status["outro_video"] = outro_file.name
+                    logger.info(f"Clip {idx}: outro {outro_file.name}")
+                elif not outro_file:
+                    logger.warning(f"Clip {idx}: outro video not found")
+            except Exception as outro_err:
+                logger.warning(f"Outro skipped: {outro_err}")
+
+        # Seamless loop: the end cross-fades into the first frame (not with a closing bumper)
+        if bool(getattr(settings, "loop_ending", False)) and not outro_applied:
             try:
                 from backend.video.loop_end import apply_loop_ending
                 if await asyncio.to_thread(apply_loop_ending, out_path, float(duration_sec)):

@@ -26,6 +26,11 @@ export interface CampaignPreset {
   requireSound?: boolean;            // sound campaigns: the campaign song must be in the clip
   claimWindowMin?: number | null;    // submit the post link within N minutes of posting
   retentionDays?: number | null;     // keep the post public at least N days
+  tagAccountsByPlatform?: Partial<Record<PostPlatformId, string>>;   // '@a' on TikTok, '@b' on Instagram...
+  hookMaxPct?: number | null;        // hook (hook video + cold open) at most N % of the clip
+  bannedPhrases?: string;            // words / claims that must not appear (captions, AI text, the clip itself)
+  serverId?: string;                 // presets shipped by the server keep their id here
+  requireOutro?: boolean;            // a closing bumper / outro video must end every clip
 }
 
 export type Marketplace = 'clippo' | 'konten' | 'contentrewards' | 'other';
@@ -98,6 +103,17 @@ export function getActivePreset(): CampaignPreset | null {
 
 const splitList = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 
+/** Banned words / phrases, one per comma or line ("pasti cuan, dijamin untung"). */
+export function bannedList(p: CampaignPreset | null): string[] {
+  return (p?.bannedPhrases || '').split(/[,\n;]+/).map((x) => x.trim().replace(/^["“”']|["“”']$/g, '')).filter((x) => x.length > 1);
+}
+
+/** Banned phrases found in a text (case-insensitive, whole words). */
+export function findBanned(text: string, p: CampaignPreset | null): string[] {
+  const t = ` ${(text || '').toLowerCase()} `;
+  return bannedList(p).filter((b) => new RegExp(`(^|[^\\p{L}\\p{N}])${b.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\p{L}\\p{N}]|$)`, 'u').test(t));
+}
+
 /** Payload for POST /api/analyze (`campaign` field). */
 export function toAnalyzeCampaign(p: CampaignPreset | null) {
   if (!p) return undefined;
@@ -107,7 +123,9 @@ export function toAnalyzeCampaign(p: CampaignPreset | null) {
     min_duration: p.minDuration ?? undefined,
     max_duration: p.maxDuration ?? undefined,
     hashtags: splitList(p.hashtags),
-    tag_accounts: splitList(p.tagAccounts),
+    tag_accounts: accountsFor(p, 'all'),
+    banned_phrases: bannedList(p),
+    hook_max_pct: p.hookMaxPct ?? undefined,
     competitors: (p.competitors || '').split(',').map((x) => x.trim()).filter(Boolean),
   };
 }
@@ -120,6 +138,22 @@ export function durationWarning(durationSec: number, p: CampaignPreset | null): 
 }
 
 /** Uploads the preset logo (if any) via the existing watermark endpoint; returns server file path or null. */
+/** Presets kept on this computer by the server (backend/data/campaign_presets.json), added once to this browser. */
+export async function mergeServerPresets(): Promise<number> {
+  try {
+    const r = await fetch('/api/campaign-presets');
+    if (!r.ok) return 0;
+    const incoming: CampaignPreset[] = (await r.json()).presets || [];
+    const list = loadPresets();
+    const known = new Set(list.map((p) => p.serverId || p.id));
+    const fresh = incoming.filter((p) => p && p.id && !known.has(p.id)).map((p) => ({ ...newPreset(), ...p, serverId: p.id }));
+    if (fresh.length) savePresets([...list, ...fresh]);
+    return fresh.length;
+  } catch {
+    return 0;
+  }
+}
+
 export async function uploadPresetLogo(p: CampaignPreset): Promise<string | null> {
   if (!p.logoDataUrl) return null;
   try {
@@ -136,11 +170,21 @@ export async function uploadPresetLogo(p: CampaignPreset): Promise<string | null
 }
 
 
+/** Accounts to tag on one platform: the platform's own list when the brief gives one, else the general list. */
+export function accountsFor(p: CampaignPreset | null, platform?: PostPlatformId | 'all'): string[] {
+  if (!p) return [];
+  const by = p.tagAccountsByPlatform || {};
+  const own = platform && platform !== 'all' ? by[platform] : undefined;
+  const raw = own !== undefined && own.trim() ? own
+    : platform === 'all' || !platform ? [p.tagAccounts, ...Object.values(by)].filter(Boolean).join(' ') : p.tagAccounts;
+  return [...new Set(splitList(raw || '').map((a) => (a.startsWith('@') ? a : '@' + a)))];
+}
+
 /** Hashtags, @mentions and the disclosure label every caption of this campaign must contain. */
-export function mandatoryTags(p: CampaignPreset | null): string[] {
+export function mandatoryTags(p: CampaignPreset | null, platform?: PostPlatformId | 'all'): string[] {
   if (!p) return [];
   const tags = splitList(p.hashtags).map((h) => (h.startsWith('#') ? h : '#' + h));
-  const mentions = splitList(p.tagAccounts).map((a) => (a.startsWith('@') ? a : '@' + a));
+  const mentions = accountsFor(p, platform);
   const disclosure = (p.disclosure || '').trim();
   return [...(disclosure ? [disclosure] : []), ...tags, ...mentions];
 }
@@ -167,8 +211,8 @@ export interface CampaignIssue { level: 'error' | 'warn'; code: string; detail?:
 /** Rules a render would break, checked before rendering (durations, logo, sound, AI, start date). */
 export function checkRenderAgainstCampaign(
   p: CampaignPreset | null,
-  clips: { start_time: number; end_time: number; title?: string }[],
-  opts: { aiVisuals: boolean; hasBgm: boolean },
+  clips: { start_time: number; end_time: number; title?: string; text?: string }[],
+  opts: { aiVisuals: boolean; hasBgm: boolean; hasOutro?: boolean; hookSeconds?: number },
 ): CampaignIssue[] {
   if (!p) return [];
   const out: CampaignIssue[] = [];
@@ -177,6 +221,16 @@ export function checkRenderAgainstCampaign(
     if (w) out.push({ level: 'error', code: w, detail: (c.title || '').slice(0, 40) + ' (' + Math.round(c.end_time - c.start_time) + 's)' });
   }
   if (p.requireLogo && !p.logoDataUrl) out.push({ level: 'error', code: 'no_logo' });
+  if (p.requireOutro && !opts.hasOutro) out.push({ level: 'error', code: 'no_outro' });
+  if (p.hookMaxPct && opts.hookSeconds) {
+    const shortest = Math.min(...clips.map((c) => c.end_time - c.start_time));
+    const allowed = (shortest * p.hookMaxPct) / 100;
+    if (opts.hookSeconds > allowed + 0.05) out.push({ level: 'warn', code: 'hook_too_long', detail: `${opts.hookSeconds}s > ${allowed.toFixed(1)}s (${p.hookMaxPct}%)` });
+  }
+  for (const c of clips) {
+    const hits = findBanned(`${c.title || ''} ${c.text || ''}`, p);
+    if (hits.length) out.push({ level: 'warn', code: 'banned_words', detail: `${(c.title || '').slice(0, 30)}: ${hits.join(', ')}` });
+  }
   if (p.requireSound && !opts.hasBgm) out.push({ level: 'error', code: 'no_sound' });
   if (p.aiAllowed === false && opts.aiVisuals) out.push({ level: 'warn', code: 'ai_disabled' });
   if (!mandatoryTags(p).length) out.push({ level: 'warn', code: 'no_tags' });
