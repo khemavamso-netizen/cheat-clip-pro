@@ -420,6 +420,83 @@ async def clip_moments(payload: dict, http_request: Request):
     return {"data": data, "plan": plan, "source": source}
 
 
+@router.post("/api/gdrive-folder")
+async def gdrive_folder(payload: dict):
+    """Videos in a public Google Drive folder (and its subfolders), as file links for the link queue."""
+    from backend.services.gdrive_folder import folder_id, list_folder_videos
+    fid = folder_id(str(payload.get("url") or ""))
+    if not fid:
+        raise HTTPException(status_code=400, detail="Not a Google Drive folder link")
+    try:
+        files = await asyncio.to_thread(list_folder_videos, fid)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not read the folder: {e}")
+    return {"folder_id": fid, "files": files}
+
+
+@router.post("/api/music-check")
+async def music_check_ep(payload: dict):
+    """Is there (probably copyrighted) background music in a clip? Caption markers + audio heuristic."""
+    from backend.video.music_check import music_check
+    start, end = float(payload.get("start") or 0), float(payload.get("end") or 0)
+    if end <= start or end - start > 600:
+        raise HTTPException(status_code=400, detail="start/end (max 10 min) required")
+    source = str(payload.get("source") or "").strip() or None
+    if source and not source.startswith("http"):
+        local = resolve_media_source_path(source)
+        source = str(local) if local and local.exists() and _is_safe_path(local) else None
+    transcript = [l for l in (payload.get("transcript") or []) if isinstance(l, dict)][:3000]
+    return await asyncio.to_thread(music_check, source, start, end, transcript)
+
+
+@router.post("/api/comment-question")
+async def comment_question_ep(payload: dict, http_request: Request):
+    """One short question for the caption / end card that invites comments."""
+    from backend.video.engagement_text import fallback_question, parse_question, question_prompt
+    from backend.video.moments import ask_engine
+    lang = str(payload.get("lang") or "id")
+    engine = payload.get("engine") if isinstance(payload.get("engine"), dict) else None
+    if engine and str(engine.get("api_provider") or "").lower() in ("cli", "ninerouter"):
+        host = http_request.client.host if http_request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            engine = None
+    q = None
+    if engine:
+        q = parse_question(await ask_engine(engine, question_prompt(str(payload.get("title") or ""), str(payload.get("text") or ""), lang), timeout=45) or "")
+    return {"question": q or fallback_question(lang), "source": "ai" if q else "fallback"}
+
+
+@router.get("/api/rendered-ranges")
+async def rendered_ranges_ep(video_id: str):
+    """Earlier renders of one source video (start/end/title/created), to flag repeats."""
+    from backend.services.clip_registry import rendered_ranges
+    return {"ranges": await asyncio.to_thread(rendered_ranges, video_id)}
+
+
+@router.post("/api/hook-score")
+async def hook_score(payload: dict, http_request: Request):
+    """Score of a clip's opening (0-10) and up to 3 stronger start points nearby."""
+    from backend.video.hook_score import build_prompt, heuristic, parse
+    from backend.video.moments import ask_engine
+
+    transcript = [l for l in (payload.get("transcript") or []) if isinstance(l, dict)][:4000]
+    start, end = float(payload.get("start") or 0), float(payload.get("end") or 0)
+    if not transcript or end <= start:
+        raise HTTPException(status_code=400, detail="transcript, start and end are required")
+    engine = payload.get("engine") if isinstance(payload.get("engine"), dict) else None
+    if engine and str(engine.get("api_provider") or "").lower() in ("cli", "ninerouter"):
+        host = http_request.client.host if http_request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            engine = None
+    if engine:
+        raw = await ask_engine(engine, build_prompt(transcript, start, end, str(payload.get("title") or ""),
+                                                    str(payload.get("lang") or "id")), timeout=60)
+        out = parse(raw or "", transcript, start, end)
+        if out:
+            return out
+    return heuristic(transcript, start, end)
+
+
 @router.post("/api/compile-topics")
 async def compile_topics(payload: dict, http_request: Request):
     """Themed compilations across several analysed videos (AI grouping of related clips)."""
@@ -468,6 +545,62 @@ async def broll_library_delete(name: str):
 async def broll_library_file(name: str):
     from backend.services.broll_library import resolve
     path = resolve(name)
+    if not path:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(str(path))
+
+
+@router.get("/api/hook-library")
+async def hook_library_list():
+    """Hook videos grouped by project."""
+    from backend.services.hook_library import list_projects
+    return {"projects": await asyncio.to_thread(list_projects)}
+
+
+@router.post("/api/hook-library")
+async def hook_library_upload(project: str = Form(...), file: UploadFile = File(...)):
+    from backend.services.hook_library import save_upload
+    saved = await asyncio.to_thread(save_upload, project, file.filename or "", file.file)
+    if not saved:
+        raise HTTPException(status_code=400, detail="Use a video file (mp4/mov/webm) under 150 MB and a project name")
+    return saved
+
+
+@router.post("/api/hook-library/from-source")
+async def hook_library_from_source(payload: dict):
+    """Saves a few seconds of any analysed video (start/end) as a hook in a project."""
+    from backend.services.hook_library import MAX_HOOK_SEC, save_from_file
+    from backend.video_engine import download_clip_segment
+    source = str(payload.get("source_url") or "").strip()
+    start, end = float(payload.get("start") or 0), float(payload.get("end") or 0)
+    project, name = str(payload.get("project") or ""), str(payload.get("name") or "hook")
+    if not source or end <= start or end - start > MAX_HOOK_SEC + 0.01 or not project.strip():
+        raise HTTPException(status_code=400, detail=f"source_url, project and a window of up to {MAX_HOOK_SEC:.0f}s are required")
+    tmp_name = f"hooksrc_{uuid.uuid4().hex[:8]}.mp4"
+    try:
+        path = await asyncio.to_thread(download_clip_segment, source, start, end, tmp_name)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not get the segment: {e}")
+    saved = await asyncio.to_thread(save_from_file, project, path, name)
+    if not saved:
+        raise HTTPException(status_code=400, detail="Could not save the hook")
+    return saved
+
+
+@router.delete("/api/hook-library/{project}/{name}")
+async def hook_library_delete(project: str, name: str):
+    from backend.services.hook_library import resolve
+    path = resolve(project, name)
+    if not path:
+        raise HTTPException(status_code=404, detail="Not found")
+    path.unlink()
+    return {"deleted": path.name}
+
+
+@router.get("/api/hook-library/file/{project}/{name}")
+async def hook_library_file(project: str, name: str):
+    from backend.services.hook_library import resolve
+    path = resolve(project, name)
     if not path:
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(str(path))

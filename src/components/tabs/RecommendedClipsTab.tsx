@@ -1,5 +1,10 @@
 import React from 'react';
 import { AutoFinishBar } from '../AutoFinishBar';
+import HookScore from '../HookScore';
+import TextCutEditor from '../TextCutEditor';
+import { MusicCheck, RenderedBefore } from '../ClipChecks';
+import SaveAsHook from '../SaveAsHook';
+import { sourceUrlFor } from '../../utils/sourceUrl';
 import {
   Play,
   Download,
@@ -89,6 +94,7 @@ export interface RecommendedClipsTabProps {
   setExpandedClipIndex: (idx: number | null | ((prev: number | null) => number | null)) => void;
   clipDownloadStates: Record<string, any>;
   setTrimmerClip: (clip: ViralClip | null) => void;
+  replaceClip?: (oldClip: ViralClip, newClip: ViralClip) => void;
   handleCopyTimestamp: (clip: ViralClip, e?: React.MouseEvent) => void;
   handleCopyClip: (clip: ViralClip, e?: React.MouseEvent) => void;
   handleCopyText: (text: string, label: string) => void;
@@ -170,6 +176,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
   setExpandedClipIndex,
   clipDownloadStates,
   setTrimmerClip,
+  replaceClip,
   handleCopyTimestamp,
   handleCopyClip,
   handleCopyText,
@@ -1616,6 +1623,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                       {formatSeconds(clip.start_time)} - {formatSeconds(clip.end_time)}
                                     </span>
                                     <span>{t.results.durationLabel(formatSeconds(clip.end_time - clip.start_time))}</span>
+                                    {result?.video_id && <RenderedBefore videoId={result.video_id} clip={clip} labels={t.results.clipChecks} lang={language === 'en' ? 'en' : 'id'} />}
                                     {(() => {
                                       const w = durationWarning(clip.end_time - clip.start_time, getActivePreset());
                                       return w ? <span className="timestamp-pill" style={{ color: '#f59e0b' }}>{w === 'too_short' ? t.campaign.tooShort : t.campaign.tooLong}</span> : null;
@@ -1721,6 +1729,9 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                       onCopy={handleCopyText}
                                       labels={{
                                         caption: t.results.captionPrefix,
+                                        provenTags: t.results.provenTags,
+                                        addQuestion: t.results.addQuestion,
+                                        addingQuestion: t.results.addingQuestion,
                                         copy: t.results.copyPostReady,
                                         copyTooltip: t.results.copyCaptionTooltip,
                                         platforms: t.results.postPlatforms,
@@ -1905,6 +1916,30 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                   </div>
                                 );
                               })()}
+
+                              {isExpanded && result?.transcript && replaceClip && (
+                                <HookScore clip={clip} transcript={result.transcript} lang={language === 'en' ? 'en' : 'id'}
+                                  labels={t.results.hookScore}
+                                  onUseStart={(st) => {
+                                    const next = { ...clip, start_time: st, hook_time: st };
+                                    replaceClip(clip, next);
+                                    setActiveClip(next);
+                                  }} />
+                              )}
+                              {isExpanded && result && (
+                                <div className="clip-tools-row">
+                                  <MusicCheck source={sourceUrlFor(result)} clip={clip} transcript={result.transcript || []} labels={t.results.clipChecks} />
+                                  <SaveAsHook clip={clip} source={sourceUrlFor(result)} labels={t.results.saveAsHook} />
+                                </div>
+                              )}
+                              {isExpanded && result?.transcript && replaceClip && (
+                                <TextCutEditor clip={clip} transcript={result.transcript} labels={t.results.textCut}
+                                  onSave={(cuts) => {
+                                    const next = { ...clip, cut_ranges: cuts };
+                                    replaceClip(clip, next);
+                                    setActiveClip(next);
+                                  }} />
+                              )}
 
                               {/* Expandable transcript text block */}
                               {isExpanded && (

@@ -1,3 +1,4 @@
+import { expandDriveFolders, isDriveFolder } from '../../utils/driveFolder';
 import React from 'react';
 import { AlertTriangle, Upload, ExternalLink, X, RefreshCw, Sparkles, Zap, Link2 } from 'lucide-react';
 import { HackerApiKeyInput } from '../HackerApiKeyInput';
@@ -216,7 +217,20 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
     <>
         <section className="glass-panel" style={{ display: isActive ? 'flex' : 'none', flexDirection: 'column', gap: '1.5rem' }}>
 
-          <form onSubmit={onSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          <form onSubmit={(e) => {
+            // a Google Drive folder: every video inside goes into the link queue instead
+            if (linkQueue && isDriveFolder(url)) {
+              e.preventDefault();
+              setQueueFilesNote(t.linkQueue.readingFolder);
+              expandDriveFolders(url).then((ex) => {
+                const { added } = linkQueue.addFromText(ex.text);
+                setQueueFilesNote(ex.failed ? t.linkQueue.folderFailed(ex.failed) : t.linkQueue.folderFound(ex.files, ex.folders));
+                if (added) { setUrl(''); linkQueue.start(); }
+              });
+              return;
+            }
+            onSubmit(e);
+          }} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {/* Source Selector Tabs: YouTube vs Google Drive vs Upload Video File */}
             <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.25rem', flexWrap: 'wrap' }}>
               {/* YouTube Tab */}
@@ -955,7 +969,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
 
             {queueFilesNote && <p className="link-queue-note" style={{ margin: 0 }}>{queueFilesNote}</p>}
             {linkQueue && <LinkQueuePanel queue={linkQueue} busy={loading} />}
-            {linkQueue && <ChannelWatch labels={t.channelWatch} onNewVideos={(urls) => linkQueue.addFromText(urls.join('\n'))} />}
+            {linkQueue && <ChannelWatch labels={t.channelWatch} onNewVideos={(urls) => linkQueue.addFromText(urls.join('\n'))} onStartQueue={() => { if (!linkQueue.running) linkQueue.start(); }} />}
 
             <div className="form-settings-grid">
               {/* Card 1: AI Engine Configuration */}

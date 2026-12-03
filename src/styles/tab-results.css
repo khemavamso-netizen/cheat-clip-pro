@@ -941,3 +941,45 @@ label[for="manual-subtitle-file"]:hover {
 .clips-next-count { font-size: 0.85rem; font-weight: 600; color: var(--text-primary); margin-right: auto; }
 .clips-next-go { padding: 0.5rem 1rem; font-size: 0.85rem; }
 .clips-next-go:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.hook-score { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.5rem 0; }
+.hook-score > .ai-btn { align-self: flex-start; }
+.hook-score-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.hook-score-head small, .hook-score-none { font-size: 0.74rem; color: var(--text-secondary); }
+.hook-score-badge { font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.hook-score-badge.is-good { background: rgba(34,197,94,0.15); color: #15803d; }
+.hook-score-badge.is-mid { background: rgba(245,158,11,0.15); color: #b45309; }
+.hook-score-badge.is-low { background: rgba(239,68,68,0.15); color: #b91c1c; }
+.hook-score-alts { display: flex; flex-direction: column; gap: 0.3rem; }
+.hook-score-alts > span { font-size: 0.72rem; color: var(--text-muted); }
+.hook-score-alt { display: grid; grid-template-columns: auto auto minmax(0,1fr) auto; gap: 0.45rem; align-items: center; }
+.hook-score-alt b { font-family: var(--font-mono); font-size: 0.74rem; }
+.hook-score-alt small { font-size: 0.74rem; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.text-cut { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.25rem 0 0.5rem; }
+.text-cut-toggle { align-self: flex-start; }
+.text-cut-hint { margin: 0; font-size: 0.72rem; color: var(--text-secondary); }
+.text-cut-words { display: flex; flex-wrap: wrap; gap: 0.15rem 0.3rem; padding: 0.55rem 0.65rem; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border-color); max-height: 220px; overflow: auto; line-height: 1.55; }
+.text-cut-words span { cursor: pointer; font-size: 0.82rem; color: var(--text-primary); border-radius: 4px; padding: 0 2px; user-select: none; }
+.text-cut-words span:hover { background: rgba(var(--primary-rgb), 0.12); }
+.text-cut-words span.is-cut { text-decoration: line-through; color: #dc2626; background: rgba(239,68,68,0.1); }
+.text-cut-foot { display: flex; align-items: center; gap: 0.5rem; justify-content: flex-end; }
+.text-cut-foot small { margin-right: auto; font-size: 0.74rem; color: var(--text-secondary); }
+
+.clip-rendered-chip { font-size: 0.7rem; font-weight: 600; color: #7c3aed; background: rgba(124,58,237,0.1); padding: 1px 7px; border-radius: 99px; }
+.music-check { display: flex; align-items: center; gap: 0.4rem; margin: 0.2rem 0; font-size: 0.75rem; }
+.music-check-warn { color: #b45309; line-height: 1.4; }
+.music-check-ok { color: #15803d; }
+
+.clip-tools-row { display: flex; flex-wrap: wrap; gap: 0.4rem 0.8rem; align-items: flex-start; margin: 0.25rem 0; }
+.save-hook { display: flex; flex-direction: column; gap: 0.35rem; }
+.save-hook-form { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.6rem; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border-color); font-size: 0.74rem; color: var(--text-secondary); }
+.save-hook-form label { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.save-hook-form input:not([type=range]), .save-hook-form select { font-size: 0.74rem; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-primary); }
+.save-hook-form b { font-family: var(--font-mono); font-size: 0.72rem; }
+.save-hook-form button { align-self: flex-start; }
+
+.platform-post-extras { display: flex; flex-wrap: wrap; gap: 0.4rem 0.7rem; align-items: center; margin-top: 0.35rem; }
+.platform-post-proven { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; font-size: 0.72rem; color: var(--text-secondary); }
+.platform-post-proven button { font-size: 0.7rem; padding: 1px 7px; border-radius: 99px; border: 1px solid #16a34a; background: transparent; color: #15803d; cursor: pointer; }
+.platform-post-proven button.is-on { background: rgba(22,163,74,0.14); }

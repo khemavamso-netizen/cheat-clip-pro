@@ -107,3 +107,36 @@ def align_lyrics(words: Sequence[Dict[str, Any]], lyrics: str) -> List[Dict[str,
                 out.append({"word": tok_slice[j1 + k], "start": round(st, 3), "end": round(st + step - 0.02, 3)})
         # "delete": words Whisper heard that are not in the lyrics (ad-libs, noise) are dropped
     return out
+
+
+def subtract_ranges(segments: Sequence[Tuple[float, float]], cuts: Sequence[Tuple[float, float]],
+                    min_len: float = 0.15) -> List[Tuple[float, float]]:
+    """Kept segments minus the cut ranges (text-based editing: struck-out words); tiny leftovers dropped."""
+    out = [(float(a), float(b)) for a, b in segments if b > a]
+    for ca, cb in sorted((float(a), float(b)) for a, b in cuts if b > a):
+        nxt: List[Tuple[float, float]] = []
+        for a, b in out:
+            if cb <= a or ca >= b:
+                nxt.append((a, b))
+                continue
+            if ca > a:
+                nxt.append((a, ca))
+            if cb < b:
+                nxt.append((cb, b))
+        out = nxt
+    return [(round(a, 3), round(b, 3)) for a, b in out if b - a >= min_len]
+
+
+def snap_cuts_to_words(cuts: Sequence[Tuple[float, float]], words: Sequence[Dict[str, Any]],
+                       tolerance: float = 0.45) -> List[Tuple[float, float]]:
+    """Moves each cut's edges onto real word edges (cuts come from line-level transcript estimates)."""
+    if not words:
+        return [tuple(c) for c in cuts]
+    spans = [(float(w["start"]), float(w["end"])) for w in words if "start" in w and "end" in w]
+    out = []
+    for a, b in cuts:
+        inside = [(s, e) for s, e in spans if (s + e) / 2 >= a - tolerance * 0.5 and (s + e) / 2 <= b + tolerance * 0.5]
+        if not inside:
+            continue                      # nothing spoken there: leave it (probably a pause the user struck)
+        out.append((min(s for s, _ in inside) - 0.03, max(e for _, e in inside) + 0.03))
+    return out

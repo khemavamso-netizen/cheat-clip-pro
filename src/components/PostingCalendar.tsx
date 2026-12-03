@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Bell, Download, Check, X } from 'lucide-react';
 import type { PostPlatformId } from '../utils/campaignPresets';
 import { getSchedule, removeScheduled, scheduleClips, toIcs, updateScheduled, type ScheduledPost } from '../utils/postSchedule';
+import { getAutopilot } from '../utils/autopilot';
 
 export interface PostingCalendarLabels {
   title: string;
@@ -66,6 +67,16 @@ export default function PostingCalendar({ clips, labels, lang, onPosted }: {
     const [hh, mm] = h.split(/[:.]/);
     return Number(hh) + (Number(mm || 0) / 60);
   }).filter((h) => Number.isFinite(h) && h >= 0 && h < 24), [hoursText]);
+
+  // autopilot: finished clips go straight into the plan
+  const clipKey = clips.map((c) => c.title).join('|');
+  useEffect(() => {
+    if (!getAutopilot() || !clips.length || !hours.length) return;
+    const added = scheduleClips(clips, platforms, { hours });
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (added.length) setNote(labels.planned(added.length));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipKey]);
 
   const plan = () => {
     try { localStorage.setItem(HOURS_KEY, hoursText); } catch { /* ignore */ }

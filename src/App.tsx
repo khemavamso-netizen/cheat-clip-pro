@@ -591,6 +591,7 @@ export default function App() {
           toggleMarkedClip={toggleMarkedClip}
           toggleAllMarkedClips={toggleAllMarkedClips}
           setTrimmerClip={setTrimmerClip}
+          replaceClip={clipActions.replaceClip}
           leftPanelHeight={leftPanelHeight}
           leftPanelRef={leftPanelRef}
           setWorkflowTab={setWorkflowTab}

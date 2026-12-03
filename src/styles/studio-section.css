@@ -1993,3 +1993,17 @@
 .studio-undo { display: inline-flex; gap: 0.25rem; }
 .studio-undo button { min-width: 30px; justify-content: center; }
 .studio-undo button:disabled { opacity: 0.35; cursor: default; }
+
+.hook-library { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem 0.75rem; margin-bottom: 0.7rem; border: 1px dashed var(--border-color); border-radius: 10px; }
+.hook-library-head { display: flex; align-items: center; gap: 0.35rem; font-size: 0.82rem; }
+.hook-library-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; font-size: 0.76rem; color: var(--text-secondary); }
+.hook-library-row select, .hook-library-row input:not([type=range]) { font-size: 0.76rem; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-primary); margin-left: 0.3rem; }
+.hook-library-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 0.45rem; }
+.hook-library-item { position: relative; display: flex; flex-direction: column; gap: 0.2rem; padding: 4px; border-radius: 8px; border: 2px solid transparent; cursor: pointer; background: var(--bg-input); }
+.hook-library-item.is-picked { border-color: var(--primary); }
+.hook-library-item video { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 6px; background: #000; }
+.hook-library-item small { font-size: 0.66rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hook-library-item button { position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.55); color: #fff; border-radius: 6px; }
+.hook-library-empty { font-size: 0.72rem; color: var(--text-muted); }
+
+.post-week { background: rgba(124, 58, 237, 0.07); }

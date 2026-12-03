@@ -74,11 +74,12 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.selectedClips?.some(c => Array.isArray(c.segments) && c.segments.length >= 2)) out.push('montage');
   if (settings.hookIntroStyle && settings.hookIntroStyle !== 'off') out.push('hook intro');
   if (settings.coldOpen) out.push('cold open');
+  if (settings.selectedClips?.some(c => (c.cut_ranges || []).length > 0)) out.push('text cuts');
   if (settings.streamerPreset === 'gameplay_speakers') out.push('gameplay + speakers');
   if (settings.lyricsText || settings.censorProfanity || settings.translateCaptions) out.push('lyrics / censor / translation');
   if (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) out.push('AI effects');
   if (settings.renderMode === 'merged' && (settings.transitionWhoosh || settings.selectedClips?.some(c => (c as any).source_url))) out.push('highlight/compilation');
-  if (settings.progressBar || settings.loopEnding || settings.firstFrameCover || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
+  if (settings.progressBar || settings.loopEnding || settings.firstFrameCover || settings.blurBystanders || settings.endQuestion || (settings.hookVideoMode && settings.hookVideoMode !== 'off') || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
   const campaign = getActivePreset();
   if (campaign?.ctaText?.trim() || campaign?.logoDataUrl) out.push('campaign CTA/logo');
   return out;
@@ -897,6 +898,12 @@ export function useBatchRender({
             broll_source: settings.brollSource || 'library',
             progress_bar: Boolean(settings.progressBar),
             loop_ending: Boolean(settings.loopEnding),
+            blur_bystanders: Boolean(settings.blurBystanders),
+            end_question: Boolean(settings.endQuestion),
+            hook_video_mode: settings.hookVideoMode || 'off',
+            hook_video_project: settings.hookVideoProject || undefined,
+            hook_video_file: settings.hookVideoFile || undefined,
+            hook_video_max_sec: settings.hookVideoMaxSec ?? 4,
             first_frame_cover: Boolean(settings.firstFrameCover),
             lyrics_text: settings.lyricsText || null,
             censor_profanity: Boolean(settings.censorProfanity),

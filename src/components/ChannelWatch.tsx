@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Radio, RefreshCw, X } from 'lucide-react';
+import { Radio, RefreshCw, X, Bot } from 'lucide-react';
+import { getAutopilot, setAutopilot } from '../utils/autopilot';
 
 interface Channel { url: string; name: string; last_checked: number; seen_count: number }
 interface NewVideo { id: string; title: string; url: string; channel: string }
@@ -15,6 +16,8 @@ export interface ChannelWatchLabels {
   found: (n: number) => string;
   added: string;
   lastChecked: (when: string) => string;
+  autopilot: string;
+  autopilotHint: string;
 }
 
 const AUTO_KEY = 'cheatclip_channels_last_auto_check';
@@ -24,7 +27,8 @@ const AUTO_EVERY_MS = 6 * 3600_000;
  * Watched YouTube channels: new uploads go straight into the link queue (analysed / rendered with the
  * current settings when the queue runs). Checked when the app opens (at most every 6 h) and on demand.
  */
-export default function ChannelWatch({ labels, onNewVideos }: { labels: ChannelWatchLabels; onNewVideos: (urls: string[]) => void }) {
+export default function ChannelWatch({ labels, onNewVideos, onStartQueue }: { labels: ChannelWatchLabels; onNewVideos: (urls: string[]) => void; onStartQueue?: () => void }) {
+  const [auto, setAuto] = useState(getAutopilot);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
@@ -38,14 +42,17 @@ export default function ChannelWatch({ labels, onNewVideos }: { labels: ChannelW
       const r = await fetch('/api/channels/check', { method: 'POST' });
       const d = r.ok ? await r.json() : { new: [] };
       const fresh: NewVideo[] = d.new || [];
-      if (fresh.length) onNewVideos(fresh.map((v) => v.url));
+      if (fresh.length) {
+        onNewVideos(fresh.map((v) => v.url));
+        if (getAutopilot()) setTimeout(() => onStartQueue?.(), 300);
+      }
       if (!silent || fresh.length) setNote(fresh.length ? labels.found(fresh.length) : labels.none);
       try { localStorage.setItem(AUTO_KEY, String(Date.now())); } catch { /* ignore */ }
     } finally {
       setBusy(false);
       load();
     }
-  }, [labels, load, onNewVideos]);
+  }, [labels, load, onNewVideos, onStartQueue]);
 
   useEffect(() => {
     load().then(() => {
@@ -55,6 +62,13 @@ export default function ChannelWatch({ labels, onNewVideos }: { labels: ChannelW
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // autopilot: check every hour while the app is open
+  useEffect(() => {
+    if (!auto) return;
+    const timer = window.setInterval(() => check(true), 3600_000);
+    return () => window.clearInterval(timer);
+  }, [auto, check]);
 
   const add = async () => {
     if (!url.trim()) return;
@@ -80,6 +94,11 @@ export default function ChannelWatch({ labels, onNewVideos }: { labels: ChannelW
     <div className="channel-watch">
       <div className="channel-watch-head"><Radio size={15} /> <b>{labels.title}</b></div>
       <p className="link-queue-hint">{labels.hint}</p>
+      <label className="channel-autopilot" title={labels.autopilotHint}>
+        <input type="checkbox" checked={auto} onChange={(e) => { setAutopilot(e.target.checked); setAuto(e.target.checked); }} />
+        <Bot size={14} /> <b>{labels.autopilot}</b>
+      </label>
+      {auto && <small className="channel-autopilot-hint">{labels.autopilotHint}</small>}
       <div className="channel-watch-add">
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={labels.placeholder}
           onKeyDown={(e) => { if (e.key === 'Enter') add(); }} />

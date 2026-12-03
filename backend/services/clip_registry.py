@@ -62,7 +62,7 @@ def _load() -> List[Dict[str, Any]]:
 
 
 def check_and_register(file_name: str, title: str, hashes: List[int], batch_id: str,
-                       campaign: str = "") -> Optional[Dict[str, Any]]:
+                       campaign: str = "", video_id: str = "", start: float = 0.0, end: float = 0.0) -> Optional[Dict[str, Any]]:
     """Most similar earlier clip ({title, file, created, score, same_batch}) or None; then records this one."""
     with _LOCK:
         entries = _load()
@@ -75,7 +75,8 @@ def check_and_register(file_name: str, title: str, hashes: List[int], batch_id: 
                 best = (sc, e)
         entries = [e for e in entries if e.get("file") != file_name]
         entries.append({"file": file_name, "title": title, "created": int(time.time()), "batch": batch_id,
-                        "campaign": campaign, "hashes": hashes})
+                        "campaign": campaign, "hashes": hashes,
+                        "video_id": video_id, "start": round(float(start), 2), "end": round(float(end), 2)})
         try:
             REGISTRY.write_text(json.dumps(entries[-MAX_ENTRIES:]), encoding="utf-8")
         except Exception:
@@ -85,6 +86,14 @@ def check_and_register(file_name: str, title: str, hashes: List[int], batch_id: 
         return None
     return {"title": match.get("title"), "file": match.get("file"), "created": match.get("created"),
             "score": round(score, 2), "same_batch": match.get("batch") == batch_id}
+
+
+def rendered_ranges(video_id: str) -> List[Dict[str, Any]]:
+    """Earlier renders of one source video: [{start, end, title, created}] (to flag repeats before rendering)."""
+    with _LOCK:
+        entries = _load()
+    return [{"start": e.get("start"), "end": e.get("end"), "title": e.get("title"), "created": e.get("created")}
+            for e in entries if video_id and e.get("video_id") == video_id and e.get("end")]
 
 
 def write_proof(mp4_path: str, payload: Dict[str, Any]) -> Optional[str]:

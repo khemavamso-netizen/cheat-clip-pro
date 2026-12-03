@@ -28,6 +28,8 @@ export interface TranscriptLine {
 }
 
 export interface ViralClip {
+  /** text-based editing: absolute [start, end] ranges of struck-out words, cut from the render */
+  cut_ranges?: [number, number][];
   title: string;
   start_time: number;
   end_time: number;
@@ -177,7 +179,13 @@ export interface RenderSettings {
   zoomStrength?: number;
   audioCleanup?: AudioCleanupLevel;
   /** Hook intro card style (text is computed per clip as `hook_intro_text`) and cold open; server renderer. */
-  hookIntroStyle?: 'off' | 'quote' | 'title' | 'teaser' | 'custom';
+  hookIntroStyle?: 'off' | 'quote' | 'title' | 'teaser' | 'headline' | 'custom';
+  blurBystanders?: boolean;
+  endQuestion?: boolean;
+  hookVideoMode?: 'off' | 'random' | 'pick';
+  hookVideoProject?: string;
+  hookVideoFile?: string;
+  hookVideoMaxSec?: number;
   hookIntroSeconds?: number;
   coldOpen?: boolean;
   coldOpenSeconds?: number;

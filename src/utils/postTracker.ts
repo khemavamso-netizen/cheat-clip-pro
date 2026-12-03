@@ -21,6 +21,31 @@ export interface PostedClip {
 }
 
 const KEY = 'cheatclip_posted_clips_v1';
+const CAPTION_KEY = 'cheatclip_last_captions_v1';
+
+/** The caption last copied for a clip (its hashtags are recorded when the clip is marked as posted). */
+export function rememberCaption(title: string, text: string) {
+  try {
+    const all = JSON.parse(localStorage.getItem(CAPTION_KEY) || '{}');
+    all[title.slice(0, 80)] = text;
+    const keys = Object.keys(all);
+    if (keys.length > 300) delete all[keys[0]];
+    localStorage.setItem(CAPTION_KEY, JSON.stringify(all));
+  } catch { /* ignore */ }
+}
+
+export function captionFor(title: string): string {
+  try {
+    const all: Record<string, string> = JSON.parse(localStorage.getItem(CAPTION_KEY) || '{}');
+    const t = title.toLowerCase();
+    const key = Object.keys(all).find((k) => t.includes(k.toLowerCase().slice(0, 30)) || k.toLowerCase().includes(t.slice(0, 30)));
+    return key ? all[key] : '';
+  } catch {
+    return '';
+  }
+}
+
+const tagsIn = (text: string) => [...new Set((text.match(/#[\p{L}\p{N}_]+/gu) || []).map((x) => x.toLowerCase()))];
 
 export function getPosted(): PostedClip[] {
   try {
@@ -52,7 +77,7 @@ export function markPosted(title: string, file: string | undefined, platform: Po
     claimBy: campaign?.claimWindowMin ? at + campaign.claimWindowMin * 60_000 : undefined,
     keepPublicUntil: campaign?.retentionDays ? at + campaign.retentionDays * 86_400_000 : undefined,
     claimed: false,
-    features,
+    features: features ? { ...features, hashtags: features.hashtags || tagsIn(captionFor(title)) } : undefined,
   };
   save([...getPosted(), entry]);
   return entry;

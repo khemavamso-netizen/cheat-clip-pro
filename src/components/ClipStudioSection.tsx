@@ -32,6 +32,7 @@ import BrollLibraryPanel from './BrollLibraryPanel';
 import StylePresets from './StylePresets';
 import AlgoCheckPanel from './AlgoCheckPanel';
 import PostingCalendar from './PostingCalendar';
+import HookLibraryPanel from './HookLibraryPanel';
 import { toAlgoPlatform } from '../utils/platformAlgo';
 import { applyWordFixes, getWordFixes, removeWordFix, setWordFix } from '../utils/wordFixes';
 import type {
@@ -322,6 +323,12 @@ export interface StudioPreferences {
   progressBar?: boolean;
   loopEnding?: boolean;
   firstFrameCover?: boolean;
+  blurBystanders?: boolean;
+  endQuestion?: boolean;
+  hookVideoMode?: 'off' | 'random' | 'pick';
+  hookVideoProject?: string;
+  hookVideoFile?: string;
+  hookVideoMaxSec?: number;
   endTeaser?: boolean;
   seriesMode?: boolean;
   autoCover?: boolean;
@@ -435,6 +442,12 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   progressBar: false,
   loopEnding: false,
   firstFrameCover: false,
+  blurBystanders: false,
+  endQuestion: false,
+  hookVideoMode: 'off',
+  hookVideoProject: '',
+  hookVideoFile: '',
+  hookVideoMaxSec: 4,
   endTeaser: false,
   seriesMode: false,
   autoCover: false,
@@ -644,6 +657,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [progressBar, setProgressBar] = useState<boolean>(() => getSavedStudioPreferences().progressBar ?? false);
   const [loopEnding, setLoopEnding] = useState<boolean>(() => getSavedStudioPreferences().loopEnding ?? false);
   const [firstFrameCover, setFirstFrameCover] = useState<boolean>(() => getSavedStudioPreferences().firstFrameCover ?? false);
+  const [blurBystanders, setBlurBystanders] = useState<boolean>(() => getSavedStudioPreferences().blurBystanders ?? false);
+  const [endQuestion, setEndQuestion] = useState<boolean>(() => getSavedStudioPreferences().endQuestion ?? false);
+  const [hookVideoMode, setHookVideoMode] = useState<'off' | 'random' | 'pick'>(() => getSavedStudioPreferences().hookVideoMode ?? 'off');
+  const [hookVideoProject, setHookVideoProject] = useState<string>(() => getSavedStudioPreferences().hookVideoProject ?? '');
+  const [hookVideoFile, setHookVideoFile] = useState<string>(() => getSavedStudioPreferences().hookVideoFile ?? '');
+  const [hookVideoMaxSec, setHookVideoMaxSec] = useState<number>(() => getSavedStudioPreferences().hookVideoMaxSec ?? 4);
   const [endTeaser, setEndTeaser] = useState<boolean>(() => getSavedStudioPreferences().endTeaser ?? false);
   const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
   const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
@@ -2223,6 +2242,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       progressBar,
       loopEnding,
       firstFrameCover,
+      blurBystanders,
+      endQuestion,
+      hookVideoMode,
+      hookVideoProject,
+      hookVideoFile,
+      hookVideoMaxSec,
       endTeaser,
       seriesMode,
       autoCover,
@@ -2306,6 +2331,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     progressBar,
     loopEnding,
     firstFrameCover,
+    blurBystanders,
+    endQuestion,
+    hookVideoMode,
+    hookVideoProject,
+    hookVideoFile,
+    hookVideoMaxSec,
     endTeaser,
     seriesMode,
     autoCover,
@@ -2376,6 +2407,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setProgressBar(false);
     setLoopEnding(false);
     setFirstFrameCover(false);
+    setBlurBystanders(false);
+    setEndQuestion(false);
+    setHookVideoMode('off');
     setEndTeaser(false);
     setSeriesMode(false);
     setAutoCover(false);
@@ -2487,6 +2521,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               hook_intro_text: buildHookText(c, altHook, hookIntroText, language),
               title_suggestion: `${c.title_suggestion} (B)`,
             },
+            // C: a different kind of opening altogether (cold open on the AI hook + news headline card)
+            {
+              ...c,
+              variant: 'C',
+              hook_style_override: hookIntroStyle === 'headline' ? 'quote' : 'headline',
+              cold_open_override: !coldOpen,
+              hook_intro_text: buildHookText(c, 'title', hookIntroText, language),
+              title_suggestion: `${c.title_suggestion} (C)`,
+            },
           ];
         })
       : withSeries;
@@ -2560,6 +2603,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       progressBar,
       loopEnding,
       firstFrameCover,
+      blurBystanders,
+      endQuestion,
+      hookVideoMode,
+      hookVideoProject,
+      hookVideoFile,
+      hookVideoMaxSec,
       endTeaser: endTeaser || seriesOn,
       seriesMode: seriesOn,
       autoCover,
@@ -3312,6 +3361,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               <button type="button" className={`pill-btn ${progressBar ? 'active' : ''}`} onClick={() => setProgressBar(v => !v)} title={t.studio.progressBarHint}>{t.studio.progressBar}</button>
               <button type="button" className={`pill-btn ${loopEnding ? 'active' : ''}`} onClick={() => setLoopEnding(v => !v)} title={t.studio.loopEndingHint}>{t.studio.loopEnding}</button>
               <button type="button" className={`pill-btn ${firstFrameCover ? 'active' : ''}`} onClick={() => setFirstFrameCover(v => !v)} title={t.studio.firstFrameCoverHint}>{t.studio.firstFrameCover}</button>
+              <button type="button" className={`pill-btn ${endQuestion ? 'active' : ''}`} onClick={() => setEndQuestion(v => !v)} title={t.studio.endQuestionHint}>{t.studio.endQuestion}</button>
+              <button type="button" className={`pill-btn ${blurBystanders ? 'active' : ''}`} onClick={() => setBlurBystanders(v => !v)} title={t.studio.blurBystandersHint}>{t.studio.blurBystanders}</button>
               <button type="button" className={`pill-btn ${endTeaser ? 'active' : ''}`} onClick={() => setEndTeaser(v => !v)} title={t.studio.endTeaserHint}>{t.studio.endTeaser}</button>
               <button type="button" className={`pill-btn ${seriesMode ? 'active' : ''}`} onClick={() => setSeriesMode(v => !v)} title={t.studio.seriesModeHint}>{t.studio.seriesMode}</button>
               <button type="button" className={`pill-btn ${autoCover ? 'active' : ''}`} onClick={() => setAutoCover(v => !v)} title={t.studio.autoCoverHint}>{t.studio.autoCover}</button>
@@ -3418,6 +3469,13 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             <div className="group-header">
               <span className="group-title">{t.hookIntro.title}</span>
             </div>
+            <HookLibraryPanel labels={t.studio.hookLibrary} mode={hookVideoMode} project={hookVideoProject} file={hookVideoFile} maxSec={hookVideoMaxSec}
+              onChange={(p) => {
+                if (p.mode !== undefined) setHookVideoMode(p.mode);
+                if (p.project !== undefined) setHookVideoProject(p.project);
+                if (p.file !== undefined) setHookVideoFile(p.file);
+                if (p.maxSec !== undefined) setHookVideoMaxSec(p.maxSec);
+              }} />
             <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
               {HOOK_INTRO_STYLES.map(st => (
                 <button key={st} type="button" className={`pill-btn ${hookIntroStyle === st ? 'active' : ''}`} onClick={() => setHookIntroStyle(st)}>

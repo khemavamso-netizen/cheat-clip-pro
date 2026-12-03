@@ -225,6 +225,23 @@ Transcript:
     });
   }, [result, setToastMessage, t]);
 
+  /** Swap one clip of the results for an edited copy (keeps its "marked" state under the new times). */
+  const replaceClip = useCallback((oldClip: ViralClip, newClip: ViralClip) => {
+    const oldKey = `${oldClip.start_time}_${oldClip.end_time}`;
+    const newKey = `${newClip.start_time}_${newClip.end_time}`;
+    setMarkedClips(prev => {
+      if (!prev[oldKey] || oldKey === newKey) return prev;
+      const next = { ...prev };
+      delete next[oldKey];
+      next[newKey] = true;
+      return next;
+    });
+    setResult(prev => prev ? {
+      ...prev,
+      clips: prev.clips.map(c => (c.start_time === oldClip.start_time && c.end_time === oldClip.end_time) ? newClip : c),
+    } : prev);
+  }, [setMarkedClips, setResult]);
+
   const handleApplyAdjustedClipToResults = useCallback((adjustedClip: ViralClip) => {
     if (result && result.clips && trimmerClip) {
       const oldKey = `${trimmerClip.start_time}_${trimmerClip.end_time}`;
@@ -265,5 +282,6 @@ Transcript:
     handleExportSRT,
     handleCopyAllMarkdown,
     handleApplyAdjustedClipToResults,
+    replaceClip,
   };
 }

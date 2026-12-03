@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatLeft, getPosted, removePosted, updatePosted, type PostedClip } from '../utils/postTracker';
-import { insights } from '../utils/performance';
+import { insights, topHashtags, weekSummary } from '../utils/performance';
 
 export interface PostTrackerLabels {
   title: string;
@@ -16,6 +16,12 @@ export interface PostTrackerLabels {
   insightsNeed: (n: number) => string;
   insightLine: (label: string, value: string, x: string, n: number) => string;
   insightsNone: string;
+  weekTitle: string;
+  weekLine: (posts: number, views: string, change: string) => string;
+  weekBest: (title: string, views: string, platform: string) => string;
+  weekNoViews: string;
+  weekTags: (tags: string) => string;
+  weekNext: (tip: string) => string;
 }
 
 /** Posted clips with their claim deadline and "keep public until" date (marketplace rules). */
@@ -31,9 +37,22 @@ export default function PostTracker({ labels, lang }: { labels: PostTrackerLabel
 
   if (!items.length) return <p className="post-tracker-empty">{labels.empty}</p>;
   const ins = insights(items);
+  const wk = weekSummary(items, now);
+  const tags = topHashtags(items, 4);
+  const nf = (n: number) => n.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US');
+  const change = wk.prevViews ? `${wk.views >= wk.prevViews ? '+' : ''}${Math.round(((wk.views - wk.prevViews) / wk.prevViews) * 100)}%` : '—';
   return (
     <div className="post-tracker">
       <span className="recent-list-title">{labels.title}</span>
+      {wk.posts > 0 && (
+        <div className="post-insights post-week">
+          <b>🗓 {labels.weekTitle}</b>
+          <small>{labels.weekLine(wk.posts, nf(wk.views), change)}</small>
+          {wk.best ? <small>{labels.weekBest(wk.best.title, nf(wk.best.views || 0), wk.bestPlatform || wk.best.platform)}</small> : <small>{labels.weekNoViews}</small>}
+          {tags.length > 0 && <small>{labels.weekTags(tags.map((x) => x.tag).join(' '))}</small>}
+          {ins.best[0] && <small>{labels.weekNext(labels.insightLine(ins.best[0].label, ins.best[0].value, ins.best[0].vsAll.toFixed(1), ins.best[0].samples))}</small>}
+        </div>
+      )}
       <div className="post-insights">
         <b>📈 {labels.insightsTitle}</b>
         {ins.samples < 3 ? <small>{labels.insightsNeed(3 - ins.samples)}</small>

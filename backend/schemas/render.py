@@ -95,6 +95,12 @@ class RenderSettingsModel(BaseModel):
     duck_music: bool = True            # background music dips while someone talks
     # Finishing
     progress_bar: bool = False         # thin bar at the top filling over the clip
+    hook_video_mode: str = "off"       # off | pick | random: a hook video from the project's library in front of the clip
+    hook_video_project: Optional[str] = None
+    hook_video_file: Optional[str] = None
+    hook_video_max_sec: float = 4.0
+    blur_bystanders: bool = False      # blur faces much smaller than the speakers' (audience, passers-by)
+    end_question: bool = False         # a question in the last seconds that invites comments
     loop_ending: bool = False          # last 0.4 s cross-fades into the first frame: seamless replay
     first_frame_cover: bool = False    # frame 0 shows readable text (hook card without pop, or the title)
     end_teaser: bool = False           # "Follow buat part 2 👉" card in the last seconds (series: "PART n+1")

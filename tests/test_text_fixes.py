@@ -69,3 +69,19 @@ class TestLyricsInsertOrder(unittest.TestCase):
         self.assertEqual(by_time, ["dibuka", "ya", "kan", "itu", "tuh", "apa", "namanya", "bisa", "membuat"])
         self.assertTrue(all(out[i]["start"] <= out[i + 1]["start"] for i in range(len(out) - 1)))
 
+
+
+class TestSubtractRanges(unittest.TestCase):
+    def test_cuts(self):
+        from backend.video.text_fixes import subtract_ranges
+        self.assertEqual(subtract_ranges([(0, 10)], [(2, 3), (5, 5.05), (9.9, 12)]), [(0, 2), (3, 5), (5.05, 9.9)])
+        self.assertEqual(subtract_ranges([(0, 4), (6, 10)], [(3, 7)]), [(0, 3), (7, 10)])
+
+
+class TestSnapCuts(unittest.TestCase):
+    def test_snaps_to_word_edges(self):
+        from backend.video.text_fixes import snap_cuts_to_words
+        words = [{"word": w, "start": s, "end": e} for w, s, e in [("a", 0.0, 0.4), ("b", 0.5, 0.9), ("c", 1.0, 1.4), ("d", 1.5, 2.0)]]
+        out = snap_cuts_to_words([(0.55, 1.2)], words)
+        self.assertAlmostEqual(out[0][0], 0.47, places=2)
+        self.assertAlmostEqual(out[0][1], 1.43, places=2)

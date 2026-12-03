@@ -194,6 +194,16 @@ async def render_single_batch_clip(
         )
         unregister_batch_process(batch_id)
 
+        if bool(getattr(settings, "blur_bystanders", False)) and raw_path and os.path.exists(raw_path):
+            try:
+                from backend.video.face_blur import blur_bystanders
+                from backend.video_engine import YUNET_MODEL_PATH
+                n_blur = await asyncio.to_thread(blur_bystanders, raw_path, YUNET_MODEL_PATH)
+                if n_blur:
+                    logger.info(f"Clip {idx}: blurred {n_blur} bystander face track(s)")
+            except Exception as blur_err:
+                logger.warning(f"Face blur skipped: {blur_err}")
+
         if is_batch_cancelled(batch_id):
             clip_status["status"] = "cancelled"
             clip_status["error_message"] = "Cancelled by user"
@@ -301,7 +311,7 @@ async def render_single_batch_clip(
         gap_segments = normalize_segments(clip.get("segments"), start_t, end_t)
         want_cut = bool(getattr(settings, "remove_pauses", False) or getattr(settings, "remove_fillers", False))
         want_zoom = bool(getattr(settings, "punch_zoom", False))
-        want_cold_open = bool(getattr(settings, "cold_open", False))
+        want_cold_open = bool(clip["cold_open_override"]) if clip.get("cold_open_override") is not None else bool(getattr(settings, "cold_open", False))
         want_smart_trim = bool(getattr(settings, "smart_trim", True))
         want_kw = bool(getattr(settings, "ai_keywords", False))
         want_punch = bool(getattr(settings, "ai_punch_zoom", False))
@@ -353,6 +363,18 @@ async def render_single_batch_clip(
             except Exception as trim_err:
                 logger.warning(f"Smart trim skipped: {trim_err}")
 
+        # Text-based editing: words struck out in the transcript are cut from the video
+        cut_ranges = [(float(c[0]) - start_t, float(c[1]) - start_t) for c in (clip.get("cut_ranges") or [])
+                      if isinstance(c, (list, tuple)) and len(c) == 2 and float(c[1]) > float(c[0])]
+        if cut_ranges and not gap_segments:
+            from backend.video.text_fixes import snap_cuts_to_words, subtract_ranges
+            if words:
+                cut_ranges = snap_cuts_to_words(cut_ranges, words)
+            kept = subtract_ranges(keep_segments or [(0.0, duration_sec)], cut_ranges)
+            if kept:
+                keep_segments = kept
+                logger.info(f"Clip {idx}: {len(cut_ranges)} text cut(s)")
+
         cold_open_applied = False
         if want_cold_open:
             from backend.video.hook_intro import plan_cold_open
@@ -399,7 +421,7 @@ async def render_single_batch_clip(
                     from backend.services.broll_library import heuristic_broll
                     data["broll"] = heuristic_broll(words)
                 logger.info(f"Clip {idx}: AI moments unavailable, using heuristic")
-            hook_on = (getattr(settings, "hook_intro_style", "off") or "off").lower() != "off" and clip.get("hook_intro_text")
+            hook_on = (clip.get("hook_style_override") or getattr(settings, "hook_intro_style", "off") or "off").lower() != "off" and clip.get("hook_intro_text")
             avoid = float(getattr(settings, "hook_intro_seconds", 2.5) or 2.5) + 0.2 if hook_on else 0.3
             plan = plan_moments(words, data, duration_sec, avoid_until=avoid)
             if not want_kw:
@@ -528,7 +550,7 @@ async def render_single_batch_clip(
             )
 
         # Hook intro card: big text at 0:00 for the first seconds (text prepared per clip by the client)
-        hook_style = (getattr(settings, "hook_intro_style", "off") or "off").lower()
+        hook_style = (clip.get("hook_style_override") or getattr(settings, "hook_intro_style", "off") or "off").lower()   # variant C overrides it
         hook_text = str(clip.get("hook_intro_text") or "").strip()
         cover_frame = bool(getattr(settings, "first_frame_cover", False))
         hook_secs = float(getattr(settings, "hook_intro_seconds", 2.5) or 2.5)
@@ -536,7 +558,31 @@ async def render_single_batch_clip(
             # no hook card: the clip title, big, for the first 1.2 s
             hook_text = str(display_title or clip.get("title_suggestion") or clip.get("title") or "").strip()
             hook_style, hook_secs = "title", 1.2
-        if hook_style != "off" and hook_text:
+        if hook_style == "headline":
+            # news-style headline card: kicker + highlighted key phrase + one line of context
+            from backend.video.engagement_text import (append_to_ass, fallback_headline, headline_events,
+                                                       headline_prompt, parse_headline)
+            head = clip.get("headline") if isinstance(clip.get("headline"), dict) else None
+            if not head and getattr(settings, "ai_engine", None):
+                from backend.video.moments import ask_engine
+                spoken = " ".join(str(w.get("word", "")).strip() for w in (words or []))
+                head = parse_headline(await ask_engine(settings.ai_engine, headline_prompt(
+                    display_title or str(clip.get("title_suggestion") or ""), spoken, target_lang or "id",
+                    str(clip.get("speaker") or "")), timeout=60) or "")
+            head = head or fallback_headline(display_title or str(clip.get("title_suggestion") or clip.get("title") or ""))
+            if not ass_path:
+                ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                await asyncio.to_thread(
+                    generate_ass_file,
+                    words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                    output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                    title_text=None, duration_seconds=duration_sec, skip_title=True,
+                )
+            await asyncio.to_thread(append_to_ass, ass_path, headline_events(
+                head, min(duration_sec, max(hook_secs, 4.0)), settings.title_font or settings.caption_font or "Montserrat",
+                fade_in=0 if cover_frame else 160))
+            clip_status["headline"] = head
+        elif hook_style != "off" and hook_text:
             from backend.video.hook_intro import append_hook_to_ass
             if not ass_path:
                 ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
@@ -580,6 +626,30 @@ async def render_single_batch_clip(
                 moments_plan.setdefault("overlays", []).append({
                     "png": t_png, "start": round(max(0.0, duration_sec - 2.6), 3), "end": round(duration_sec, 3),
                     "x": "(main_w-overlay_w)/2", "y": "1180"})
+
+        # Comment question in the last seconds (before the teaser when both are on)
+        if bool(getattr(settings, "end_question", False)) and duration_sec > 6:
+            from backend.video.engagement_text import (append_to_ass, fallback_question, parse_question,
+                                                       question_events, question_prompt)
+            question = str(clip.get("comment_question") or "").strip() or None
+            if not question and getattr(settings, "ai_engine", None):
+                from backend.video.moments import ask_engine
+                spoken = " ".join(str(w.get("word", "")).strip() for w in (words or []))
+                question = parse_question(await ask_engine(settings.ai_engine, question_prompt(
+                    display_title or "", spoken, target_lang or "id"), timeout=45) or "")
+            question = question or fallback_question(target_lang or "id")
+            if not ass_path:
+                ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                await asyncio.to_thread(
+                    generate_ass_file,
+                    words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                    output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                    title_text=None, duration_seconds=duration_sec, skip_title=True,
+                )
+            await asyncio.to_thread(append_to_ass, ass_path, question_events(
+                question, duration_sec, settings.title_font or settings.caption_font or "Montserrat", 3.2,
+                2.6 if want_teaser else 0.0))
+            clip_status["comment_question"] = question
 
         if moments_plan and moments_plan.get("keywords"):
             from backend.video.effects import append_keywords_to_ass
@@ -707,6 +777,25 @@ async def render_single_batch_clip(
         clip_status["download_url"] = f"/api/download-rendered/{out_filename}"
         clip_status["output_path"] = out_path
 
+        # Hook video from the project's library in front of the clip (before the loop, so it loops into the hook)
+        hook_mode = str(getattr(settings, "hook_video_mode", "off") or "off").lower()
+        if hook_mode in ("pick", "random") and getattr(settings, "hook_video_project", None):
+            try:
+                from backend.services.hook_library import pick, prepend_hook
+                hook_file = pick(settings.hook_video_project, hook_mode, getattr(settings, "hook_video_file", "") or "",
+                                 seed=hash((batch_id, idx, str(clip.get("variant") or ""))))
+                hook_len = float(getattr(settings, "hook_video_max_sec", 4.0) or 4.0)
+                overlay = None
+                if bool(getattr(settings, "first_frame_cover", False)) and ass_path and os.path.exists(ass_path):
+                    from backend.services.hook_library import cover_ass
+                    overlay = cover_ass(ass_path, ass_path.replace(".ass", "_cover.ass"), hook_len)
+                from backend.video_engine import FONTS_DIR
+                if hook_file and await asyncio.to_thread(prepend_hook, out_path, str(hook_file), hook_len, overlay, str(FONTS_DIR)):
+                    clip_status["hook_video"] = hook_file.name
+                    logger.info(f"Clip {idx}: hook video {hook_file.name}")
+            except Exception as hook_err:
+                logger.warning(f"Hook video skipped: {hook_err}")
+
         # Seamless loop: the end cross-fades into the first frame (before fingerprint / cover)
         if bool(getattr(settings, "loop_ending", False)):
             try:
@@ -721,7 +810,9 @@ async def render_single_batch_clip(
         try:
             from backend.services.clip_registry import check_and_register, fingerprint, write_proof
             hashes = await asyncio.to_thread(fingerprint, out_path, duration_sec)
-            similar = await asyncio.to_thread(check_and_register, out_filename, display_title or "", hashes, batch_id)
+            similar = await asyncio.to_thread(check_and_register, out_filename, display_title or "", hashes, batch_id,
+                                              "", str((BATCH_REQUESTS.get(batch_id).video_id if BATCH_REQUESTS.get(batch_id) else "") or ""),
+                                              start_t, end_t)
             if similar:
                 clip_status["similar_to"] = similar
                 logger.info(f"Clip {idx}: looks like earlier render '{similar['title']}' ({int(similar['score'] * 100)}% of frames)")

@@ -1,7 +1,7 @@
 import type { ViralClip } from '../types';
 
-export type HookIntroStyle = 'off' | 'quote' | 'title' | 'teaser' | 'custom';
-export const HOOK_INTRO_STYLES: HookIntroStyle[] = ['off', 'quote', 'title', 'teaser', 'custom'];
+export type HookIntroStyle = 'off' | 'quote' | 'title' | 'teaser' | 'headline' | 'custom';
+export const HOOK_INTRO_STYLES: HookIntroStyle[] = ['off', 'quote', 'title', 'teaser', 'headline', 'custom'];
 
 /** Teaser lines keyed by the AI hook_type, per UI language. */
 const TEASERS: Record<'id' | 'en', Record<string, string>> = {
@@ -61,6 +61,7 @@ export function buildHookText(clip: ViralClip, style: HookIntroStyle, customText
       return quote ? `“${trimTo(quote, MAX_HOOK_CHARS - 2)}”` : trimTo(clip.title || '');
     }
     case 'title':
+    case 'headline':   // the server writes the headline card (AI); the title stands in for previews
       return trimTo(clip.title_suggestion || clip.title || '');
     case 'teaser': {
       const table = TEASERS[lang] || TEASERS.id;

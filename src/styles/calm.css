@@ -266,3 +266,6 @@ h1[style*="uppercase"], h2[style*="uppercase"], h3[style*="uppercase"], h4[style
 .channel-watch-list li span { font-weight: 600; }
 .channel-watch-list li small { color: var(--text-muted); margin-left: auto; }
 .channel-watch .ai-btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 0.35rem; }
+
+.channel-autopilot { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8rem; cursor: pointer; }
+.channel-autopilot-hint { display: block; font-size: 0.72rem; color: var(--text-secondary); line-height: 1.4; margin: -0.2rem 0 0.3rem; }

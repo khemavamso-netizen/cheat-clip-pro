@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { expandDriveFolders, isDriveFolder } from '../utils/driveFolder';
 import { ChevronDown, FileVideo, ListPlus, Play, RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../locales';
 import type { QueueItem, QueueItemStatus } from '../hooks/useLinkQueue';
@@ -51,9 +52,17 @@ export const LinkQueuePanel: React.FC<{ queue: LinkQueueApi; busy: boolean }> = 
   const pendingCount = queue.items.filter((i) => i.status === 'pending').length;
   const doneCount = queue.items.filter((i) => i.status === 'done').length;
 
-  const add = () => {
-    const { added, invalid } = queue.addFromText(text);
-    setNote(invalid.length ? q.invalidLines(invalid.length) : added ? '' : q.nothingAdded);
+  const add = async () => {
+    let input = text;
+    let folderNote = '';
+    if (isDriveFolder(text)) {
+      setNote(q.readingFolder);
+      const ex = await expandDriveFolders(text);
+      input = ex.text;
+      folderNote = ex.failed ? q.folderFailed(ex.failed) : q.folderFound(ex.files, ex.folders);
+    }
+    const { added, invalid } = queue.addFromText(input);
+    setNote([folderNote, invalid.length ? q.invalidLines(invalid.length) : added ? '' : q.nothingAdded].filter(Boolean).join(' '));
     if (added) setText('');
   };
 
