@@ -43,7 +43,7 @@ body {
   background: var(--primary);
 }
 
-/* Typography styles - EXACT johansa.com rule: All headings are JetBrains Mono */
+/* Typography styles */
 h1, h2, h3, h4, h5, h6,
 .studio-main-heading,
 .logo-title {
@@ -69,7 +69,7 @@ code, pre {
   font-family: var(--font-mono) !important;
 }
 
-/* Full-Width Cyber Header Bar (johansa.com style - Edge-to-Edge Solid Dark) */
+/* Full-width header bar */
 .app-header-wrapper {
   width: 100%;
   background: var(--bg-input);
@@ -100,7 +100,7 @@ code, pre {
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   padding: 1.75rem;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
   transition: var(--transition-smooth);
 }
 
@@ -195,7 +195,7 @@ input[type="checkbox"] {
 
 input[type="checkbox"]:hover {
   border-color: var(--primary) !important;
-  background-color: #12101a !important;
+  background-color: var(--bg-surface) !important;
 }
 
 input[type="checkbox"]:checked {
@@ -234,7 +234,7 @@ input[type="radio"] {
 
 input[type="radio"]:hover {
   border-color: var(--primary) !important;
-  background-color: #12101a !important;
+  background-color: var(--bg-surface) !important;
 }
 
 input[type="radio"]:checked {
@@ -262,7 +262,7 @@ input[type="radio"]:checked::after {
   border: 1px solid var(--border-color);
   padding: 0.35rem 0.65rem;
   margin-bottom: 0;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
 }
 
 .workflow-tab-btn {
@@ -272,7 +272,7 @@ input[type="radio"]:checked::after {
   justify-content: center;
   gap: 0.65rem;
   padding: 0.75rem 1rem;
-  background: #0d0d14;
+  background: var(--bg-input);
   border: 1px solid var(--border-color);
   color: var(--text-muted);
   font-family: var(--font-mono);
@@ -499,7 +499,7 @@ button, input, select, textarea, .header-nav-btn, .workflow-tab-btn,
 }
 .glass-panel {
   background: linear-gradient(180deg, rgba(255,255,255,0.025), rgba(255,255,255,0.01)), var(--bg-surface);
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
 }
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible {
   outline: 2px solid rgba(var(--primary-rgb), 0.6);

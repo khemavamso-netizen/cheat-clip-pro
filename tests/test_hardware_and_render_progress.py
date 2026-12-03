@@ -1,4 +1,6 @@
 import unittest
+
+from backend.video_engine import ASS_WORD_SEP
 import os
 import sys
 import re
@@ -100,7 +102,7 @@ class TestHardwareAndRenderProgress(unittest.TestCase):
 
             # Check subtitle is immediately visible at 0:00:00.00
             self.assertIn("Dialogue: 0,0:00:00.00,", content)
-            self.assertIn("SELAMAT DATANG KAWAN", content)
+            self.assertIn("SELAMAT DATANG KAWAN", content.replace(ASS_WORD_SEP, " "))
 
             # Check bouncing effect animation tags are present on active words
             self.assertIn(r"\fscx100\fscy100\t(0,", content)
@@ -195,12 +197,12 @@ class TestHardwareAndRenderProgress(unittest.TestCase):
             dialogue_lines = [l for l in content.splitlines() if l.startswith("Dialogue:")]
             self.assertTrue(len(dialogue_lines) > 0)
             # The 4 words must be balanced into 2 words + 2 words (INI ADALAH and CONTOH ORPHAN)
-            self.assertIn("CONTOH ORPHAN", content)
+            self.assertIn("CONTOH ORPHAN", content.replace(ASS_WORD_SEP, " "))
             self.assertIn("ADALAH", content)
             # Ensure every dialogue line has at least 2 words (no single orphan words)
             for line in dialogue_lines:
                 # Strip ASS formatting tags {...}
-                clean_line = re.sub(r"\{.*?\}", "", line).strip()
+                clean_line = re.sub(r"\{.*?\}", "", line).replace("\\h", " ").strip()
                 # Text after last comma is the subtitle dialogue
                 text_content = clean_line.split(",")[-1].strip()
                 if text_content:

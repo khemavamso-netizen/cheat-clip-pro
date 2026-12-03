@@ -51,7 +51,7 @@
 .dropzone-main-text {
   font-size: 0.86rem;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 .dropzone-sub-text {
@@ -93,7 +93,7 @@
 .bgm-filename {
   font-size: 0.82rem;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -279,7 +279,7 @@
 .hook-combined-result .combined-text {
   font-size: 0.82rem;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
   line-height: 1.35;
   word-break: break-word;
 }
@@ -290,7 +290,7 @@
 }
 
 .base-highlight {
-  color: #ffffff;
+  color: var(--text-primary);
   font-weight: 700;
 }
 

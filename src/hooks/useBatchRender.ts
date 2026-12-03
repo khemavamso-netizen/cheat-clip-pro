@@ -2,16 +2,19 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { requestWakeLock, releaseWakeLock, isMobileDevice } from '../utils/deviceUtils';
 import { hasStoredCookies, getStoredCookies } from '../utils/cookieUtils';
 import { getActivePreset, uploadPresetLogo } from '../utils/campaignPresets';
+import { getSpeakerProfiles } from '../utils/speakerProfiles';
+import { getAiEngine } from '../services/providerSettings';
+import { applyWordFixes, getWordFixes } from '../utils/wordFixes';
 import { buildCaptionChunksForClip, buildCaptionChunksFromWords, type CaptionChunk } from '../services/captionUtils';
 
 /** Asks the backend to locate the speaker in ONE clip file (multi-frame detection); null when unavailable. */
-async function fetchClipFaceBox(sourceUrl: string, facecamPosition: string, streamerPreset: string) {
+async function fetchClipFaceBox(sourceUrl: string, facecamPosition: string, streamerPreset: string, autoSplit = true, withProfiles = false) {
   if (!sourceUrl || sourceUrl.startsWith('blob:')) return null;
   try {
     const res = await fetch('/api/clip-face', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_url: sourceUrl, facecam_position: facecamPosition, streamer_preset: streamerPreset }),
+      body: JSON.stringify({ source_url: sourceUrl, facecam_position: facecamPosition, streamer_preset: streamerPreset, auto_split: autoSplit, speaker_profiles: withProfiles ? getSpeakerProfiles() : undefined }),
     });
     if (!res.ok) return null;
     const box = await res.json();
@@ -32,7 +35,7 @@ async function fetchClipWordChunks(sourceUrl: string, windowStart: number, durat
     });
     if (!res.ok) return [];
     const data = await res.json();
-    return Array.isArray(data?.words) && data.words.length ? buildCaptionChunksFromWords(data.words, clipStart) : [];
+    return Array.isArray(data?.words) && data.words.length ? buildCaptionChunksFromWords(applyWordFixes(data.words), clipStart) : [];
   } catch {
     return [];
   }
@@ -67,6 +70,11 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.punchZoom) out.push('zoom');
   if (settings.audioCleanup && settings.audioCleanup !== 'off') out.push('voice cleanup');
   if (settings.selectedClips?.some(c => Array.isArray(c.segments) && c.segments.length >= 2)) out.push('montage');
+  if (settings.hookIntroStyle && settings.hookIntroStyle !== 'off') out.push('hook intro');
+  if (settings.coldOpen) out.push('cold open');
+  if (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) out.push('AI effects');
+  if (settings.renderMode === 'merged' && (settings.transitionWhoosh || settings.selectedClips?.some(c => (c as any).source_url))) out.push('highlight/compilation');
+  if (settings.progressBar || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
   const campaign = getActivePreset();
   if (campaign?.ctaText?.trim() || campaign?.logoDataUrl) out.push('campaign CTA/logo');
   return out;
@@ -580,7 +588,7 @@ export function useBatchRender({
           // user set a manual crop. Falls back to the Studio preview's box.
           const clipIsOwnFile = !(sourceMode === 'upload' && uploadedVideoFile) && rawSourceUrl.includes('_raw');
           const clipFaceBox = (settings.cropXPercent == null && clipIsOwnFile)
-            ? (await fetchClipFaceBox(rawSourceUrl, settings.facecamPosition || 'auto', settings.streamerPreset || 'none')) ?? settings.faceBox
+            ? (await fetchClipFaceBox(rawSourceUrl, settings.facecamPosition || 'auto', settings.streamerPreset || 'none', settings.autoSplit !== false, Boolean(settings.speakerBadges))) ?? settings.faceBox
             : settings.faceBox;
 
           // Step 3: Render in client browser via GPU Hardware Encoder (WebCodecs) or WASM
@@ -631,6 +639,15 @@ export function useBatchRender({
                 facecamPosition: settings.facecamPosition || 'auto',
                 faceBox: clipFaceBox,
                 cropXPercent: settings.cropXPercent,
+                speakerColors: settings.speakerColors !== false,
+                speakerBadges: Boolean(settings.speakerBadges),
+                speakerBadgeSide: settings.speakerBadgeSide || 'left',
+                speakerBadgeY: settings.speakerBadgeY ?? 15.5,
+                handleText: settings.handleEnabled ? settings.handleText : undefined,
+                handleSize: settings.handleSize,
+                handleOpacity: settings.handleOpacity,
+                handleX: settings.handleX,
+                handleY: settings.handleY,
                 watermarkEnabled: settings.watermarkEnabled,
                 watermarkType: settings.watermarkType,
                 watermarkUrl: settings.watermarkUrl || settings.watermarkFilePath || undefined,
@@ -859,6 +876,34 @@ export function useBatchRender({
             punch_zoom: !!settings.punchZoom,
             zoom_strength: settings.zoomStrength ?? 1.12,
             audio_cleanup: settings.audioCleanup || 'off',
+            hook_intro_style: settings.hookIntroStyle || 'off',
+            hook_intro_seconds: settings.hookIntroSeconds ?? 2.5,
+            cold_open: !!settings.coldOpen,
+            cold_open_seconds: settings.coldOpenSeconds ?? 2.5,
+            smart_trim: settings.smartTrim !== false,
+            auto_split: settings.autoSplit !== false,
+            speaker_colors: settings.speakerColors !== false,
+            speaker_badges: Boolean(settings.speakerBadges),
+            speaker_badge_side: settings.speakerBadgeSide || 'left',
+            speaker_badge_y: settings.speakerBadgeY ?? 15.5,
+            ai_keywords: Boolean(settings.aiKeywords),
+            ai_punch_zoom: Boolean(settings.aiPunchZoom),
+            ai_broll: Boolean(settings.aiBroll),
+            ai_sfx: Boolean(settings.aiSfx),
+            broll_source: settings.brollSource || 'library',
+            progress_bar: Boolean(settings.progressBar),
+            handle_enabled: Boolean(settings.handleEnabled),
+            handle_text: settings.handleText || null,
+            handle_size: settings.handleSize ?? 44,
+            handle_opacity: settings.handleOpacity ?? 60,
+            handle_x: settings.handleX ?? 50,
+            handle_y: settings.handleY ?? 55,
+            end_teaser: Boolean(settings.endTeaser),
+            auto_cover: Boolean(settings.autoCover),
+            transition_whoosh: Boolean(settings.transitionWhoosh),
+            word_fixes: getWordFixes(),
+            ai_engine: (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) ? getAiEngine() : null,
+            speaker_profiles: settings.speakerBadges ? getSpeakerProfiles() : null,
             facecam_position: settings.facecamPosition || 'auto',
             title_text: settings.titleText,
             title_prefix: settings.titlePrefix || '',

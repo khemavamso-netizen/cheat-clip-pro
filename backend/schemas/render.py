@@ -67,6 +67,40 @@ class RenderSettingsModel(BaseModel):
     punch_zoom: bool = False           # alternating punch-in zoom at cuts / emphasis words
     zoom_strength: float = 1.12        # 1.02 - 1.40
     audio_cleanup: str = "off"         # off | light | strong
+    speaker_badge_side: str = "left"     # "left" | "right"
+    speaker_badge_y: float = 15.5       # top of the badge, % of the canvas height
+    speaker_badges: bool = False       # optional round face photo + name of whoever is on screen
+    speaker_profiles: Optional[List[Dict[str, Any]]] = None  # [{"name", "sig"}] people the user named
+    speaker_colors: bool = True        # each identified speaker gets their own caption highlight colour
+    auto_split: bool = True            # two people trading lines in one camera shot -> stacked split-screen (9:16)
+    smart_trim: bool = True            # tidy clip edges: first/last complete word, no shot flash at the edges
+
+    # Hook intro: big text card at 0:00 (text is computed per clip by the client: clip["hook_intro_text"])
+    hook_intro_style: str = "off"      # off | quote | title | teaser | custom
+    hook_intro_seconds: float = 2.5
+    # Text handle (@account), independent from the image/text watermark
+    handle_enabled: bool = False
+    handle_text: Optional[str] = None
+    handle_size: int = 44              # font px on the 1080-wide canvas
+    handle_opacity: float = 60.0       # %
+    handle_x: float = 50.0             # centre, % of width
+    handle_y: float = 55.0             # centre, % of height
+    # Finishing
+    progress_bar: bool = False         # thin bar at the top filling over the clip
+    end_teaser: bool = False           # "Follow buat part 2 👉" card in the last seconds (series: "PART n+1")
+    auto_cover: bool = False           # cover JPG per clip (expressive frame + title)
+    transition_whoosh: bool = False    # whoosh on every join of a merged highlight / compilation
+    word_fixes: Optional[Dict[str, str]] = None  # user corrections of misheard words {"bang goib": "bank gaib"}
+    # AI moments (one LLM call per clip, see backend/video/moments.py); server render only
+    ai_keywords: bool = False          # big pop-up keyword + colour emoji
+    ai_punch_zoom: bool = False        # dramatic zoom + shake on the punchline
+    broll_source: str = "library"      # "library" (your own files) | "ai" (local ComfyUI) | "both" (library first)
+    ai_broll: bool = False             # AI image (local ComfyUI) while a concrete thing is mentioned
+    ai_sfx: bool = False               # ding / boom / whoosh on those moments and speaker switches
+    ai_engine: Optional[Dict[str, Any]] = None  # analyze-request provider fields (api_provider, custom_model, ...)
+    # Cold open: play the AI hook moment first, then the clip from its start
+    cold_open: bool = False
+    cold_open_seconds: float = 2.5
 
     # Campaign rules: call-to-action shown at the end of every clip (logo uses the normal watermark settings)
     cta_text: Optional[str] = None

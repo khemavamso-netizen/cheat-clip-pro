@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { type AiProvider, extraProviderModelLabel, extraProviderPayload, getExtraProviderSettings } from '../services/providerSettings';
+import { type AiProvider, extraProviderModelLabel, extraProviderPayload, getExtraProviderSettings, rememberAiEngine } from '../services/providerSettings';
 import type { AnalyzeResponse, DurationPref, ViralClip } from '../types';
 import { isGoogleDriveUrl, extractVideoId } from '../utils/urlUtils';
 import { getStoredCookies } from '../utils/cookieUtils';
@@ -37,7 +37,7 @@ interface UseVideoAnalysisOptions {
   customPrompt: string;
   targetClipCount: number;
   clipCountMode: 'auto' | 'custom';
-  subtitlesSource: 'youtube' | 'manual';
+  subtitlesSource: 'youtube' | 'manual' | 'ai';
   manualSubtitlesContent: string;
   manualSubtitlesFileName: string;
   transcriptLanguage: 'id' | 'en';
@@ -103,6 +103,8 @@ export function useVideoAnalysis({
   const analyzeAbortRef = useRef<AbortController | null>(null);
   /** True when the last handleAnalyze call produced a result (read by the multi-link queue). */
   const lastAnalyzeOkRef = useRef(false);
+  /** Incremented on every real analysis run (Create clips / queue), not on History loads. */
+  const analyzeRunIdRef = useRef(0);
 
   const [stepProgress, setStepProgress] = useState<Record<number, number>>({ 1: 0, 2: 0, 3: 0, 4: 0 });
   const [overallProgress, setOverallProgress] = useState<number>(0);
@@ -179,11 +181,13 @@ export function useVideoAnalysis({
       ? (isGoogleDriveUrl(queueUrl) ? 'gdrive' : /twitch\.tv/i.test(queueUrl) ? 'twitch' : 'youtube')
       : sourceMode;
     const effCustomPrompt = overrides?.customPrompt !== undefined ? overrides.customPrompt : customPrompt;
-    const effSubtitlesSource: typeof subtitlesSource = queueUrl ? 'youtube' : subtitlesSource;
+    // Queue links keep the AI-transcription choice; manual subtitles only belong to the single form video
+    const effSubtitlesSource: typeof subtitlesSource = queueUrl && subtitlesSource === 'manual' ? 'youtube' : subtitlesSource;
     const effUrl = queueUrl || url;
     const effGdriveUrl = queueUrl || gdriveUrl;
     const effTwitchUrl = queueUrl || twitchUrl;
     lastAnalyzeOkRef.current = false;
+    analyzeRunIdRef.current += 1;
 
     if (effSourceMode === 'upload') {
       if (!uploadedVideoFile && !uploadedVideoInfo) {
@@ -374,7 +378,7 @@ export function useVideoAnalysis({
     if (effSourceMode === 'youtube' && videoId) {
       const promptSuffix = effCustomPrompt.trim() ? `_prompt_${effCustomPrompt.trim().replace(/[^a-zA-Z0-9]/g, '_')}` : '';
       const clipsSuffix = clipCountMode === 'auto' ? '_clips_auto' : `_clips_${targetClipCount}`;
-      const langSuffix = effSubtitlesSource === 'youtube' ? `_lang_${transcriptLanguage}` : '';
+      const langSuffix = effSubtitlesSource !== 'manual' ? `_lang_${transcriptLanguage}${effSubtitlesSource === 'ai' ? '_ai' : ''}` : '';
       const cacheKey = `cheat_clip_cache_${videoId}_${durationPref}${modelSuffix}${clipsSuffix}${promptSuffix}${rangeSuffix}${manualSuffix}${langSuffix}`;
 
       const cachedData = localStorage.getItem(cacheKey);
@@ -451,6 +455,18 @@ export function useVideoAnalysis({
 
     try {
       const userCookies = getStoredCookies();
+      const engineFields = {
+        api_key: apiProvider === 'gemini' ? (apiKey.trim() || undefined) : undefined,
+        model: apiProvider === 'gemini' ? selectedModel : undefined,
+        api_provider: apiProvider,
+        openrouter_key: apiProvider === 'openrouter' ? (openRouterKey.trim() || undefined) : undefined,
+        openrouter_model: apiProvider === 'openrouter' ? openRouterModel : undefined,
+        custom_base_url: apiProvider === 'openai_compatible' ? customBaseUrl.trim() : undefined,
+        custom_api_key: apiProvider === 'openai_compatible' ? (customApiKey.trim() || undefined) : undefined,
+        custom_model: apiProvider === 'openai_compatible' ? customModel.trim() : undefined,
+        ...extraProviderPayload(apiProvider),
+      };
+      rememberAiEngine(engineFields);
       const response = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -472,7 +488,8 @@ export function useVideoAnalysis({
           range_end: rangeEndSecs,
           subtitles: effSubtitlesSource === 'manual' ? manualSubtitlesContent : undefined,
           subtitles_filename: effSubtitlesSource === 'manual' ? manualSubtitlesFileName : undefined,
-          transcript_language: effSubtitlesSource === 'youtube' ? transcriptLanguage : undefined,
+          transcript_language: effSubtitlesSource !== 'manual' ? transcriptLanguage : undefined,
+          ai_transcribe: effSubtitlesSource === 'ai' || undefined,
           target_clip_count: clipCountMode === 'auto' ? 'auto' : targetClipCount,
           cookies: userCookies || undefined,
           campaign: toAnalyzeCampaign(getActivePreset()),
@@ -575,7 +592,7 @@ export function useVideoAnalysis({
         try {
           const promptSuffix = effCustomPrompt.trim() ? `_prompt_${effCustomPrompt.trim().replace(/[^a-zA-Z0-9]/g, '_')}` : '';
           const clipsSuffix = clipCountMode === 'auto' ? '_clips_auto' : `_clips_${targetClipCount}`;
-          const langSuffix = effSubtitlesSource === 'youtube' ? `_lang_${transcriptLanguage}` : '';
+          const langSuffix = effSubtitlesSource !== 'manual' ? `_lang_${transcriptLanguage}${effSubtitlesSource === 'ai' ? '_ai' : ''}` : '';
           const targetCacheKey = `cheat_clip_cache_${resultData.video_id}_${durationPref}${modelSuffix}${clipsSuffix}${promptSuffix}${rangeSuffix}${manualSuffix}${langSuffix}`;
           const tsKey = `cheat_clip_ts_${resultData.video_id}_${durationPref}${modelSuffix}${clipsSuffix}${promptSuffix}${rangeSuffix}${manualSuffix}${langSuffix}`;
 
@@ -693,7 +710,7 @@ export function useVideoAnalysis({
 
   const handleFormSubmit = useCallback((e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (sourceMode === 'youtube' && subtitlesSource === 'youtube' && !skipLanguageConfirm) {
+    if (sourceMode === 'youtube' && subtitlesSource !== 'manual' && !skipLanguageConfirm) {
       setShowLanguageConfirmModal(true);
       return;
     }
@@ -728,6 +745,7 @@ export function useVideoAnalysis({
     parseTimeToSeconds,
     handleAnalyze,
     lastAnalyzeOkRef,
+    analyzeRunIdRef,
     handleCancelAnalyze,
     handleFormSubmit,
   };

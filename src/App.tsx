@@ -12,6 +12,8 @@ import { WorkflowTabs } from './components/layout/WorkflowTabs';
 import { SourceInputTab } from './components/tabs/SourceInputTab';
 import { RecommendedClipsTab } from './components/tabs/RecommendedClipsTab';
 import { ClipStudioTab } from './components/tabs/ClipStudioTab';
+import type { LaunchOverrides } from './components/ClipStudioSection';
+import type { CompileClip } from './components/CompilePanel';
 import { LanguageConfirmModal } from './components/modals/LanguageConfirmModal';
 import { ClipperMaintenanceModal } from './components/modals/ClipperMaintenanceModal';
 import { DeveloperPasscodeModal } from './components/modals/DeveloperPasscodeModal';
@@ -280,18 +282,33 @@ export default function App() {
     setWorkflowTab('clipper');
     setAutoFinishToken(t => t + 1);
   }, [result]);
-  const handleAutoLaunchHandled = useCallback(() => setAutoFinishToken(0), []);
+  // Highlight reel / cross-video compilation: open Studio and render the given moments as one video
+  const [launchOverrides, setLaunchOverrides] = useState<LaunchOverrides | undefined>(undefined);
+  const handleCompileRender = useCallback((clips: CompileClip[], title: string) => {
+    if (!clips.length) return;
+    setLaunchOverrides({ clips, renderMode: 'merged', compilationTitle: title, transitionWhoosh: true });
+    setAutoFinishSafeZone(PLATFORM_SAFE_ZONE[getSavedAutoFinishPlatform()]);
+    setWorkflowTab('clipper');
+    setAutoFinishToken(t => t + 1);
+  }, []);
+  const handleAutoLaunchHandled = useCallback(() => { setAutoFinishToken(0); setLaunchOverrides(undefined); }, []);
 
   // Auto-finish right after a fresh analysis when the Source-tab switch is on
   const analysisLoading = analysis.loading;
   const wasAnalyzingRef = useRef(false);
+  const autoFinishedRunRef = useRef(0);
+  const { analyzeRunIdRef, lastAnalyzeOkRef } = analysis;
   useEffect(() => {
     const finished = wasAnalyzingRef.current && !analysisLoading;
     wasAnalyzingRef.current = analysisLoading;
-    if (finished && result?.clips?.length && getAutoFinishAfterAnalysis()) {
+    // Only after a real, successful analysis run (not when opening an entry from History), once per run
+    const runId = analyzeRunIdRef.current;
+    if (!finished || runId === autoFinishedRunRef.current) return;
+    autoFinishedRunRef.current = runId; // every finished run is handled once, rendered or not
+    if (lastAnalyzeOkRef.current && result?.clips?.length && getAutoFinishAfterAnalysis()) {
       handleAutoFinish(getSavedAutoFinishCount());
     }
-  }, [analysisLoading, result, handleAutoFinish]);
+  }, [analysisLoading, result, handleAutoFinish, analyzeRunIdRef, lastAnalyzeOkRef]);
 
   // Raw downloads hook
   const rawDownload = useRawDownload({
@@ -574,6 +591,8 @@ export default function App() {
           leftPanelRef={leftPanelRef}
           setWorkflowTab={setWorkflowTab}
           onAutoFinish={handleAutoFinish}
+          history={historyOps.history}
+          onCompileRender={handleCompileRender}
           isRendering={isLaunchingRender}
         />
 
@@ -608,6 +627,7 @@ export default function App() {
           onBackToClips={() => setWorkflowTab('clips')}
           autoLaunchToken={autoFinishToken}
           autoLaunchSafeZone={autoFinishSafeZone}
+          autoLaunchOverrides={launchOverrides}
           onAutoLaunchHandled={handleAutoLaunchHandled}
         />
 

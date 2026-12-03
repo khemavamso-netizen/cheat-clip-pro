@@ -13,7 +13,7 @@ interface UseHistoryOptions {
   setDurationPref: (d: DurationPref) => void;
   setClipCountMode: (m: 'auto' | 'custom') => void;
   setTargetClipCount: (c: number) => void;
-  setSubtitlesSource: (s: 'youtube' | 'manual') => void;
+  setSubtitlesSource: (s: 'youtube' | 'manual' | 'ai') => void;
   setTranscriptLanguage: (l: 'id' | 'en') => void;
   setRangeType: (r: 'entire' | 'custom') => void;
   setCustomRangeStart: (s: string) => void;

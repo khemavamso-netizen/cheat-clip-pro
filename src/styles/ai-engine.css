@@ -73,7 +73,7 @@
 .ai-hint.is-warn { background: rgba(245, 158, 11, 0.08); border-color: rgba(245, 158, 11, 0.3); color: #fcd34d; }
 .ai-hint code {
   font-family: var(--font-mono); font-size: 0.74rem;
-  background: rgba(0, 0, 0, 0.35); padding: 1px 6px; border-radius: 5px; color: #e2e8f0;
+  background: rgba(0, 0, 0, 0.35); padding: 1px 6px; border-radius: 5px; color: var(--text-primary);
 }
 .ai-hint a { color: #7dd3fc; }
 

@@ -84,8 +84,8 @@ export interface SourceInputTabProps {
   clipCountMode: 'auto' | 'custom';
   setClipCountMode: (mode: 'auto' | 'custom') => void;
   // Subtitles
-  subtitlesSource: 'youtube' | 'manual';
-  setSubtitlesSource: (src: 'youtube' | 'manual') => void;
+  subtitlesSource: 'youtube' | 'manual' | 'ai';
+  setSubtitlesSource: (src: 'youtube' | 'manual' | 'ai') => void;
   manualSubtitlesFileName: string;
   setManualSubtitlesFileName: (name: string) => void;
   manualSubtitlesContent: string;
@@ -405,7 +405,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
                         fontSize: '0.88rem',
                         fontWeight: 400,
-                        color: '#ffffff',
+                        color: 'var(--text-primary)',
                         caretColor: 'var(--primary)',
                       }}
                     />
@@ -529,7 +529,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
                         fontSize: '0.88rem',
                         fontWeight: 400,
-                        color: '#ffffff',
+                        color: 'var(--text-primary)',
                         caretColor: '#9146ff',
                       }}
                     />
@@ -581,7 +581,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       borderRadius: 'var(--radius)',
                       background: 'rgba(145, 70, 255, 0.2)',
                       border: '1px solid #9146ff',
-                      color: '#ffffff',
+                      color: 'var(--text-primary)',
                       boxShadow: 'none'
                     }}
                   >
@@ -661,7 +661,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
                         fontSize: '0.88rem',
                         fontWeight: 400,
-                        color: '#ffffff',
+                        color: 'var(--text-primary)',
                         caretColor: 'var(--primary)',
                       }}
                     />
@@ -798,7 +798,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       </svg>
                     </div>
                     <div style={{ textAlign: 'center' }}>
-                      <div style={{ fontSize: '1rem', fontWeight: 600, color: '#f8fafc', marginBottom: '0.25rem' }}>
+                      <div style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>
                         {t.form.dropVideoTitle}
                       </div>
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -1029,18 +1029,18 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       >
                         {availableModels.length > 0 ? (
                           availableModels.map((m) => (
-                            <option key={m} value={m} style={{ background: 'var(--bg-surface)', color: '#fff' }}>
+                            <option key={m} value={m} style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                               {m}
                             </option>
                           ))
                         ) : (
                           <>
-                            <option value="gemini-2.0-flash" style={{ background: 'var(--bg-surface)', color: '#fff' }}>gemini-2.0-flash (Fast & recommended - Free tier friendly)</option>
-                            <option value="gemini-2.0-flash-lite" style={{ background: 'var(--bg-surface)', color: '#fff' }}>gemini-2.0-flash-lite (Ultra-fast & lightweight)</option>
-                            <option value="gemini-2.0-flash" style={{ background: 'var(--bg-surface)', color: '#fff' }}>gemini-2.0-flash (Fast & responsive)</option>
-                            <option value="gemini-2.0-flash-lite" style={{ background: 'var(--bg-surface)', color: '#fff' }}>gemini-2.0-flash-lite (Lightweight flash)</option>
-                            <option value="gemini-1.5-flash" style={{ background: 'var(--bg-surface)', color: '#fff' }}>gemini-1.5-flash (Fallback flash)</option>
-                            <option value="gemini-2.5-pro" style={{ background: 'var(--bg-surface)', color: '#fff' }}>gemini-2.5-pro (Creative & complex - High quota)</option>
+                            <option value="gemini-2.0-flash" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>gemini-2.0-flash (Fast & recommended - Free tier friendly)</option>
+                            <option value="gemini-2.0-flash-lite" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>gemini-2.0-flash-lite (Ultra-fast & lightweight)</option>
+                            <option value="gemini-2.0-flash" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>gemini-2.0-flash (Fast & responsive)</option>
+                            <option value="gemini-2.0-flash-lite" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>gemini-2.0-flash-lite (Lightweight flash)</option>
+                            <option value="gemini-1.5-flash" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>gemini-1.5-flash (Fallback flash)</option>
+                            <option value="gemini-2.5-pro" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>gemini-2.5-pro (Creative & complex - High quota)</option>
                           </>
                         )}
                       </select>
@@ -1147,23 +1147,23 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         >
                           {openRouterModels.length > 0 ? (
                             openRouterModels.map((m) => (
-                              <option key={m.id} value={m.id} style={{ background: 'var(--bg-surface)', color: '#fff' }}>
+                              <option key={m.id} value={m.id} style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                                 {m.name || m.id} {m.recommended ? '[RECOMMENDED]' : ''}
                               </option>
                             ))
                           ) : (
                             <>
-                              <option value="google/gemini-2.5-flash" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Google: Gemini 2.5 Flash [RECOMMENDED]</option>
-                              <option value="google/gemini-2.0-flash-001" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Google: Gemini 2.0 Flash</option>
-                              <option value="anthropic/claude-3.5-sonnet" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Anthropic: Claude 3.5 Sonnet [RECOMMENDED]</option>
-                              <option value="anthropic/claude-3.5-haiku" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Anthropic: Claude 3.5 Haiku</option>
-                              <option value="deepseek/deepseek-chat" style={{ background: 'var(--bg-surface)', color: '#fff' }}>DeepSeek: DeepSeek V3 [RECOMMENDED]</option>
-                              <option value="meta-llama/llama-3.3-70b-instruct" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Meta: Llama 3.3 70B Instruct</option>
-                              <option value="openai/gpt-4o-mini" style={{ background: 'var(--bg-surface)', color: '#fff' }}>OpenAI: GPT-4o Mini</option>
-                              <option value="openai/gpt-4o" style={{ background: 'var(--bg-surface)', color: '#fff' }}>OpenAI: GPT-4o</option>
-                              <option value="qwen/qwen-2.5-72b-instruct" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Qwen: Qwen 2.5 72B Instruct</option>
-                              <option value="mistralai/mistral-large-2411" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Mistral: Mistral Large 2</option>
-                              <option value="google/gemini-2.5-pro" style={{ background: 'var(--bg-surface)', color: '#fff' }}>Google: Gemini 2.5 Pro</option>
+                              <option value="google/gemini-2.5-flash" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Google: Gemini 2.5 Flash [RECOMMENDED]</option>
+                              <option value="google/gemini-2.0-flash-001" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Google: Gemini 2.0 Flash</option>
+                              <option value="anthropic/claude-3.5-sonnet" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Anthropic: Claude 3.5 Sonnet [RECOMMENDED]</option>
+                              <option value="anthropic/claude-3.5-haiku" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Anthropic: Claude 3.5 Haiku</option>
+                              <option value="deepseek/deepseek-chat" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>DeepSeek: DeepSeek V3 [RECOMMENDED]</option>
+                              <option value="meta-llama/llama-3.3-70b-instruct" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Meta: Llama 3.3 70B Instruct</option>
+                              <option value="openai/gpt-4o-mini" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>OpenAI: GPT-4o Mini</option>
+                              <option value="openai/gpt-4o" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>OpenAI: GPT-4o</option>
+                              <option value="qwen/qwen-2.5-72b-instruct" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Qwen: Qwen 2.5 72B Instruct</option>
+                              <option value="mistralai/mistral-large-2411" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Mistral: Mistral Large 2</option>
+                              <option value="google/gemini-2.5-pro" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>Google: Gemini 2.5 Pro</option>
                             </>
                           )}
                         </select>
@@ -1275,17 +1275,17 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                             style={{ flex: '1 1 220px', minWidth: 0, padding: '0.6rem 1rem', fontSize: '0.85rem', height: '42px', cursor: 'pointer', appearance: 'auto', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius)', fontFamily: "'JetBrains Mono', monospace" }}
                           >
                             {!customModel && (
-                              <option value="" style={{ background: 'var(--bg-surface)', color: '#fff' }}>
+                              <option value="" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                                 {t.form.customModelSelectPlaceholder}
                               </option>
                             )}
                             {customModel && !customModels.includes(customModel) && (
-                              <option value={customModel} style={{ background: 'var(--bg-surface)', color: '#fff' }}>
+                              <option value={customModel} style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                                 {customModel} {t.form.customModelCurrentSuffix}
                               </option>
                             )}
                             {customModels.map((model) => (
-                              <option key={model} value={model} style={{ background: 'var(--bg-surface)', color: '#fff' }}>
+                              <option key={model} value={model} style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                                 {model}
                               </option>
                             ))}
@@ -1576,6 +1576,19 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   />
                   {sourceMode === 'youtube' ? t.form.autoFetchYoutube : t.form.autoTranscript}
                 </label>
+                {sourceMode === 'youtube' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', cursor: 'pointer' }} title={t.form.aiTranscribeHint}>
+                    <input
+                      type="radio"
+                      name="subtitlesSource"
+                      checked={subtitlesSource === 'ai'}
+                      onChange={() => setSubtitlesSource('ai')}
+                      style={{ accentColor: 'var(--primary)' }}
+                      disabled={loading}
+                    />
+                    {t.form.aiTranscribe}
+                  </label>
+                )}
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', cursor: 'pointer' }}>
                   <input
                     type="radio"
@@ -1640,7 +1653,11 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                 )}
               </div>
 
-              {subtitlesSource === 'youtube' && (
+              {subtitlesSource === 'ai' && (
+                <span className="link-queue-hint">{t.form.aiTranscribeHint}</span>
+              )}
+
+              {(subtitlesSource === 'youtube' || subtitlesSource === 'ai') && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginTop: '0.25rem', padding: '0.75rem 0.9rem', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                     <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -1880,7 +1897,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                             style={{
                               background: 'rgba(255, 30, 39, 0.2)',
                               border: '1px solid #ff1e27',
-                              color: '#fff',
+                              color: 'var(--text-primary)',
                               borderRadius: 'var(--radius)',
                               padding: '0.4rem 0.85rem',
                               fontSize: '0.8rem',

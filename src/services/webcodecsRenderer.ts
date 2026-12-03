@@ -1,3 +1,4 @@
+import { framingCxAt, framingShotAt, speakerHighlightAt, splitSourceRect, type FramingShot } from '../utils/framing';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { CAPTION_STYLE_CONFIG, applyLetterCase, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from './captionUtils';
 import type { CaptionChunk } from './captionUtils';
@@ -36,8 +37,20 @@ export interface WebCodecsRenderOptions {
   safeZone?: SafeZoneOption;
   facecamPosition?: string;
   /** `shots`: per-shot speaker centres (file-local seconds) for multi-camera clips; the 9:16 crop follows them. */
-  faceBox?: { found?: boolean; cx: number; cy: number; w?: number; h?: number; shots?: { start: number; end: number; cx: number }[] };
+  faceBox?: { found?: boolean; cx: number; cy: number; w?: number; h?: number; shots?: FramingShot[]; speakers?: { id: number; name?: string; photo?: string | null }[] };
   cropXPercent?: number;
+  /** Give each identified speaker their own caption highlight colour (uses faceBox.shots[].speaker). */
+  speakerColors?: boolean;
+  /** Optional round face photo + name of whoever is on screen (uses faceBox.speakers). */
+  speakerBadges?: boolean;
+  speakerBadgeSide?: 'left' | 'right';
+  speakerBadgeY?: number;
+  /** Text handle (@account), drawn independently of the watermark. */
+  handleText?: string;
+  handleSize?: number;
+  handleOpacity?: number;
+  handleX?: number;
+  handleY?: number;
   // Watermark
   watermarkEnabled?: boolean;
   watermarkType?: 'image' | 'text';
@@ -233,6 +246,43 @@ function drawTitleOnCanvas(
 /**
  * Draws bouncing pop subtitles onto the canvas frame for the active timestamp.
  */
+/** Mirrors backend/video/speaker_badges.py (x = 48 px from the chosen edge; right side = pill left of the photo). */
+function drawSpeakerBadge(ctx: CanvasRenderingContext2D, img: HTMLImageElement, name: string, ring: string, y: number,
+  rightSide = false, canvasW = 1080) {
+  const photo = 132;
+  const r = 7;
+  const d = photo + 2 * r;
+  ctx.save();
+  ctx.font = '700 46px Montserrat, Inter, sans-serif';
+  const tw = name ? ctx.measureText(name).width : 0;
+  const total = name ? d + tw + 54 : d;
+  const left = rightSide ? canvasW - 48 - total : 48;
+  const x = rightSide ? left + total - d : left;          // photo position
+  if (name) {
+    const pillH = 74;
+    const py = y + (d - pillH) / 2;
+    const pillX = rightSide ? left : x + d / 2;
+    const pillW = d / 2 + tw + 54;
+    ctx.fillStyle = 'rgba(14,15,20,0.88)';
+    ctx.beginPath();
+    (ctx as any).roundRect ? (ctx as any).roundRect(pillX, py, pillW, pillH, pillH / 2) : ctx.rect(pillX, py, pillW, pillH);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(name, rightSide ? left + 30 : x + d + 24, py + pillH / 2);
+  }
+  ctx.fillStyle = ring;
+  ctx.beginPath();
+  ctx.arc(x + d / 2, y + d / 2, d / 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x + d / 2, y + d / 2, photo / 2, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.drawImage(img, x + r, y + r, photo, photo);
+  ctx.restore();
+}
+
 function drawCaptionsOnCanvas(
   ctx: CanvasRenderingContext2D,
   chunks: CaptionChunk[] | undefined,
@@ -246,7 +296,8 @@ function drawCaptionsOnCanvas(
   textCase: string = 'uppercase',
   positionMode: SubtitlePositionMode = 'bottom',
   centerYPercent: number = 50,
-  safeZone: SafeZoneOption | string = 'off'
+  safeZone: SafeZoneOption | string = 'off',
+  highlightOverride?: string
 ) {
   if (!chunks || !chunks.length || !style || style === 'none') return;
 
@@ -271,7 +322,7 @@ function drawCaptionsOnCanvas(
   if (!activeChunk || !activeChunk.words.length) return;
 
   const currentStyle = (CAPTION_STYLE_CONFIG as any)[style] || CAPTION_STYLE_CONFIG.viral_pop;
-  const highlightColor = currentStyle.highlight;
+  const highlightColor = highlightOverride || currentStyle.highlight;
 
   // 2. Locate active word index and progress
   let activeWordIdx = -1;
@@ -314,7 +365,9 @@ function drawCaptionsOnCanvas(
   // 4. Measure words to horizontally center the line
   const effectiveCase = style === 'quiet_lowercase' ? 'lowercase' : textCase;
   const formattedWords = activeChunk.words.map(w => applyLetterCase(w.text, effectiveCase));
-  const spaceWidth = ctx.measureText(' ').width;
+  // Display fonts (Montserrat Black, Anton, Bebas...) have a very narrow space and the thick outline eats
+  // into it, so words looked glued together. Use a readable minimum gap that also covers the stroke.
+  const spaceWidth = Math.max(ctx.measureText(' ').width, fontSize * 0.3) + Math.max(3, 5.0 * scaleFactor);
   const wordMetrics = formattedWords.map(txt => ctx.measureText(txt).width);
   const totalLineWidth = wordMetrics.reduce((a, b) => a + b, 0) + (formattedWords.length - 1) * spaceWidth;
 
@@ -413,7 +466,7 @@ function drawCaptionsOnCanvas(
   if (style === 'quiet_lowercase') {
     ctx.font = `400 ${fontSize}px ${getFontFamilyWithFallback(fontFamily)}`;
     const qMetrics = formattedWords.map(txt => ctx.measureText(txt).width);
-    const qSpace = ctx.measureText(' ').width;
+    const qSpace = Math.max(ctx.measureText(' ').width, fontSize * 0.28);
     let qx = centerX - (qMetrics.reduce((a, b) => a + b, 0) + (formattedWords.length - 1) * qSpace) / 2;
     for (let i = 0; i < formattedWords.length; i++) {
       ctx.save();
@@ -430,7 +483,7 @@ function drawCaptionsOnCanvas(
 
   // 5. Draw each word with bouncing pop scale on the active word.
   // The active word grows up to 16%, so reserve that room in the gaps (fixed, so the line never jitters).
-  const popGap = spaceWidth + Math.max(...wordMetrics) * 0.09;
+  const popGap = spaceWidth + Math.max(...wordMetrics) * 0.08;
   currentX = centerX - (wordMetrics.reduce((a, b) => a + b, 0) + (formattedWords.length - 1) * popGap) / 2;
   for (let i = 0; i < formattedWords.length; i++) {
     const wordText = formattedWords[i];
@@ -685,6 +738,15 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
     facecamPosition = 'auto',
     faceBox,
     cropXPercent,
+    speakerColors = true,
+    speakerBadges = false,
+    speakerBadgeSide = 'left',
+    speakerBadgeY = 15.5,
+    handleText,
+    handleSize = 44,
+    handleOpacity = 60,
+    handleX = 50,
+    handleY = 55,
     watermarkEnabled = false,
     watermarkType = 'image',
     watermarkUrl,
@@ -848,9 +910,19 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
   const shotList = cropXPercent === undefined && Array.isArray(effectiveFaceBox?.shots) ? effectiveFaceBox!.shots! : [];
   const cxAt = (sec: number): number => {
     if (!shotList.length) return fcx;
-    const shot = shotList.find(s => sec < s.end) ?? shotList[shotList.length - 1];
-    return Math.max(0.08, Math.min(0.92, shot.cx));
+    return Math.max(0.08, Math.min(0.92, framingCxAt(shotList, sec)));
   };
+
+  // Speaker badges: decode the face photos once
+  const badgePhotos = new Map<number, { img: HTMLImageElement; name: string }>();
+  if (speakerBadges && !isLandscape && Array.isArray(effectiveFaceBox?.speakers) && effectiveFaceBox!.speakers!.length >= 2) {
+    await Promise.all(effectiveFaceBox!.speakers!.filter((sp) => sp.photo).map((sp) => new Promise<void>((resolve) => {
+      const img = new Image();
+      img.onload = () => { badgePhotos.set(sp.id, { img, name: (sp.name || '').trim() }); resolve(); };
+      img.onerror = () => resolve();
+      img.src = sp.photo as string;
+    })));
+  }
 
   // 4. Extract audio data if AudioEncoder is available
   if (onProgress) onProgress(12, 'Preparing audio tracks...');
@@ -1228,6 +1300,15 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         const fgX = (targetWidth - fgW) / 2;
         const fgY = (targetHeight - fgH) / 2;
         ctx.drawImage(video, fgX, fgY, fgW, fgH);
+      } else if (aspectRatio === '9:16' && framingShotAt(shotList, currentSec)?.split) {
+        // Two people trading lines: left person on top, right person at the bottom (mirrors the ffmpeg graph)
+        const sp = framingShotAt(shotList, currentSec)!.split!;
+        const top = splitSourceRect(video.videoWidth, video.videoHeight, sp.top);
+        const bot = splitSourceRect(video.videoWidth, video.videoHeight, sp.bottom);
+        ctx.drawImage(video, top.x, top.y, top.w, top.h, 0, 0, 1080, 960);
+        ctx.drawImage(video, bot.x, bot.y, bot.w, bot.h, 0, 960, 1080, 960);
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fillRect(0, 957, 1080, 6);
       } else if (aspectRatio === '9:16') {
         const cropW = Math.min(video.videoWidth, video.videoHeight * (9 / 16));
         const cropH = video.videoHeight;
@@ -1351,8 +1432,17 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         textCase,
         subtitlePositionMode,
         subtitleCenterYPercent,
-        isLandscape ? 'off' : safeZone
+        isLandscape ? 'off' : safeZone,
+        speakerColors ? speakerHighlightAt(shotList, currentSec) : undefined
       );
+    }
+
+    // Optional speaker badge (mirrors backend/video/speaker_badges.py: x=48, y=15.5%, 146 px photo + ring)
+    if (badgePhotos.size >= 2) {
+      const shot = framingShotAt(shotList, currentSec);
+      const badge = shot && !shot.split && typeof shot.speaker === 'number' ? badgePhotos.get(shot.speaker) : undefined;
+      if (badge) drawSpeakerBadge(ctx, badge.img, badge.name, shot!.speaker === 0 ? '#FFD400' : (speakerHighlightAt(shotList, currentSec) || '#38BDF8'),
+        Math.round(targetHeight * Math.max(3, Math.min(85, speakerBadgeY)) / 100), speakerBadgeSide === 'right', targetWidth);
     }
 
     // Draw Watermark Overlay (Image or Text badge)
@@ -1396,6 +1486,25 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
       }
       ctx.fillStyle = '#ffffff';
       ctx.fillText(watermarkText, wmCenterX, wmCenterY);
+      ctx.restore();
+    }
+
+    // Text handle: white bold text with a dark outline (same look as the server render)
+    if (handleText?.trim()) {
+      const fs = Math.max(14, Math.min(300, Math.round(handleSize * (targetWidth / 1080))));
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, handleOpacity / 100));
+      ctx.font = `800 ${fs}px Montserrat, 'Outfit', sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(3, fs * 0.11);
+      ctx.strokeStyle = '#000000';
+      const hx = targetWidth * handleX / 100;
+      const hy = targetHeight * handleY / 100;
+      ctx.strokeText(handleText.trim(), hx, hy);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(handleText.trim(), hx, hy);
       ctx.restore();
     }
 

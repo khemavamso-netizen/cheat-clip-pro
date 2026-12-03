@@ -308,13 +308,168 @@ async def clip_face_box(payload: dict):
         try:
             from backend.video.shot_framing import detect_shot_framing
             from backend.video_engine import YUNET_MODEL_PATH
+            speakers: dict = {}
             shots = await asyncio.to_thread(detect_shot_framing, str(file_path), YUNET_MODEL_PATH,
-                                            float(box.get("cx", 0.5)), float(box.get("cy", 0.35)))
+                                            float(box.get("cx", 0.5)), float(box.get("cy", 0.35)),
+                                            payload.get("auto_split", True) is not False, speakers)
             if shots:
-                box = {**box, "shots": shots}
+                box = {**box, "shots": shots, "speakers": _speakers_payload(speakers, payload.get("speaker_profiles"))}
         except Exception as exc:
             logger.warning(f"Per-shot framing skipped for {file_path.name}: {exc}")
     return box
+
+
+_PREVIEW_FRAMING_CACHE: dict = {}
+MIN_SPEAKER_SEC = 2.0
+
+
+def _speakers_payload(speakers: dict, profiles=None) -> list:
+    """Speaker list for the UI / browser renderer: id, photo (data URL), signature and matched name."""
+    import base64
+    from backend.video.shot_framing import match_speaker_names
+    names = match_speaker_names(speakers, profiles if isinstance(profiles, list) else [])
+    out = []
+    for sid, sp in sorted(speakers.items()):
+        if float(sp.get("seconds") or 0) < MIN_SPEAKER_SEC:
+            continue  # extras passing through the frame
+        photo = sp.get("photo")
+        out.append({
+            "id": sid,
+            "seconds": sp.get("seconds", 0),
+            "sig": sp.get("sig"),
+            "emb": sp.get("emb"),
+            "name": names.get(sid, ""),
+            "photo": ("data:image/jpeg;base64," + base64.b64encode(photo).decode("ascii")) if photo else None,
+        })
+    return out
+
+
+@router.post("/api/preview-framing")
+async def preview_framing(payload: dict):
+    """
+    Framing timeline for the Studio preview of one clip window: per-shot / per-speaker face centres in
+    clip-local seconds (same detector as the renderers), so the preview crop follows cuts and speakers.
+    """
+    from backend.video_engine import YUNET_MODEL_PATH, preview_clip_file
+    from backend.video.shot_framing import detect_shot_framing
+
+    video_id = str(payload.get("video_id") or "").strip()
+    try:
+        start = max(0.0, float(payload.get("start") or 0.0))
+        end = float(payload.get("end") or 0.0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="start/end must be numbers")
+    if not video_id or end <= start or end - start > 600:
+        raise HTTPException(status_code=400, detail="Invalid clip window")
+    allow_split = payload.get("auto_split", True) is not False
+    key = (video_id, round(start, 2), round(end, 2), allow_split)
+    if key in _PREVIEW_FRAMING_CACHE:
+        return _PREVIEW_FRAMING_CACHE[key]
+    video_url = str(payload.get("video_url") or "") or canonical_video_url(video_id)
+    path = await asyncio.to_thread(preview_clip_file, video_url, video_id, start, end, payload.get("cookies") or None)
+    if not path:
+        return {"shots": [], "ready": False}
+    speakers: dict = {}
+    shots = await asyncio.to_thread(detect_shot_framing, path, YUNET_MODEL_PATH, 0.5, 0.35, allow_split, speakers)
+    result = {"shots": shots, "ready": True, "speakers": _speakers_payload(speakers)}
+    _PREVIEW_FRAMING_CACHE[key] = result
+    return result
+
+
+@router.post("/api/clip-moments")
+async def clip_moments(payload: dict, http_request: Request):
+    """
+    AI moments for one clip (keywords + emoji, punchline, B-roll prompts) from its word timings, so the
+    Studio preview can show them. The returned ``data`` is sent back with the render, which then uses
+    the very same choices instead of asking the AI again.
+    """
+    from backend.video.moments import _extract_json, ask_engine, build_prompt, heuristic_moments, plan_moments
+
+    words = [w for w in (payload.get("words") or []) if isinstance(w, dict) and str(w.get("word", "")).strip()][:1500]
+    if not words:
+        raise HTTPException(status_code=400, detail="No words")
+    engine = payload.get("engine") if isinstance(payload.get("engine"), dict) else None
+    if engine and str(engine.get("api_provider") or "").lower() in ("cli", "ninerouter"):
+        host = http_request.client.host if http_request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            engine = None
+    from backend.services.broll_library import all_tags, best_match, heuristic_broll
+    broll_mode = str(payload.get("broll_source") or "library").lower()
+    lib_tags = all_tags() if broll_mode in ("library", "both") else None
+    data, source = None, "heuristic"
+    if engine:
+        raw = await ask_engine(engine, build_prompt(words, str(payload.get("title") or ""), str(payload.get("lang") or "id"),
+                                                    lib_tags if broll_mode == "library" else None))
+        data = _extract_json(raw or "")
+        source = "ai" if data else "heuristic"
+    if not data:
+        data = heuristic_moments(words, str(payload.get("hook_phrase") or ""))
+        if lib_tags:
+            data["broll"] = heuristic_broll(words)
+    duration = max(float(w.get("end", 0) or 0) for w in words) + 0.5
+    plan = plan_moments(words, data, duration, avoid_until=float(payload.get("avoid_until") or 0.3))
+    used: list = []
+    for b in plan["broll"]:
+        item = best_match(b.get("tag") or f"{b.get('phrase', '')} {b.get('prompt', '')}", used) if lib_tags else None
+        if item:
+            used.append(item["file"])
+            b["file"], b["kind"] = item["file"], item["kind"]
+    if broll_mode == "library":
+        plan["broll"] = [b for b in plan["broll"] if b.get("file")]
+    return {"data": data, "plan": plan, "source": source}
+
+
+@router.post("/api/compile-topics")
+async def compile_topics(payload: dict, http_request: Request):
+    """Themed compilations across several analysed videos (AI grouping of related clips)."""
+    from backend.video.compilation import suggest_groups
+
+    videos = [v for v in (payload.get("videos") or []) if isinstance(v, dict) and v.get("clips")][:8]
+    if len(videos) < 2:
+        raise HTTPException(status_code=400, detail="Pick at least 2 analysed videos")
+    for v in videos:
+        v["clips"] = [c for c in v["clips"] if isinstance(c, dict)][:15]
+    engine = payload.get("engine") if isinstance(payload.get("engine"), dict) else None
+    if engine and str(engine.get("api_provider") or "").lower() in ("cli", "ninerouter"):
+        host = http_request.client.host if http_request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            engine = None
+    return await suggest_groups(videos, engine, str(payload.get("lang") or "id"))
+
+
+@router.get("/api/broll-library")
+async def broll_library_list():
+    """The user's own B-roll files (names are the tags matched against what is said)."""
+    from backend.services.broll_library import list_items
+    return {"items": list_items()}
+
+
+@router.post("/api/broll-library")
+async def broll_library_upload(file: UploadFile = File(...)):
+    from backend.services.broll_library import save_upload
+    saved = await asyncio.to_thread(save_upload, file.filename or "", file.file)
+    if not saved:
+        raise HTTPException(status_code=400, detail="Use an image (jpg/png/webp) or a short video (mp4/mov/webm) under 200 MB")
+    return saved
+
+
+@router.delete("/api/broll-library/{name}")
+async def broll_library_delete(name: str):
+    from backend.services.broll_library import resolve
+    path = resolve(name)
+    if not path:
+        raise HTTPException(status_code=404, detail="Not found")
+    path.unlink()
+    return {"deleted": path.name}
+
+
+@router.get("/api/broll-library/file/{name}")
+async def broll_library_file(name: str):
+    from backend.services.broll_library import resolve
+    path = resolve(name)
+    if not path:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(str(path))
 
 
 _CLIP_WORDS_CACHE: dict = {}

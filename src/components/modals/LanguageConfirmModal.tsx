@@ -29,7 +29,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
           maxWidth: '520px',
           textAlign: 'left',
           alignItems: 'stretch',
-          background: '#0a0910',
+          background: 'var(--bg-input)',
           border: '1.5px solid var(--primary)',
           boxShadow: 'none',
         }}
@@ -50,7 +50,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
                 fontFamily: 'var(--font-mono)',
                 fontWeight: 800,
                 fontSize: '0.86rem',
-                color: '#fff',
+                color: 'var(--text-primary)',
                 letterSpacing: '0.04em',
               }}
             >
@@ -115,7 +115,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
                 fontWeight: 700,
                 fontSize: '0.88rem',
                 cursor: 'pointer',
-                background: transcriptLanguage === 'en' ? 'rgba(var(--primary-rgb), 0.12)' : '#0d0d14',
+                background: transcriptLanguage === 'en' ? 'rgba(var(--primary-rgb), 0.12)' : 'var(--bg-input)',
                 border: transcriptLanguage === 'en' ? '2px solid var(--primary)' : '1px solid #272238',
                 color: transcriptLanguage === 'en' ? 'var(--primary)' : 'var(--text-muted)',
                 boxShadow: transcriptLanguage === 'en' ? 'none' : 'none',
@@ -141,7 +141,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
                 fontWeight: 700,
                 fontSize: '0.88rem',
                 cursor: 'pointer',
-                background: transcriptLanguage === 'id' ? 'rgba(var(--primary-rgb), 0.12)' : '#0d0d14',
+                background: transcriptLanguage === 'id' ? 'rgba(var(--primary-rgb), 0.12)' : 'var(--bg-input)',
                 border: transcriptLanguage === 'id' ? '2px solid var(--primary)' : '1px solid #272238',
                 color: transcriptLanguage === 'id' ? 'var(--primary)' : 'var(--text-muted)',
                 boxShadow: transcriptLanguage === 'id' ? 'none' : 'none',

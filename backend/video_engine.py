@@ -289,6 +289,30 @@ _WHISPER_MODEL = None
 _WHISPER_LOCK = threading.Lock()
 
 
+def _whisper_device() -> str:
+    """cuda > Apple GPU (mps, ~1.6x faster than CPU for turbo on M1) > cpu. CHEATCLIP_WHISPER_DEVICE overrides."""
+    forced = os.environ.get("CHEATCLIP_WHISPER_DEVICE", "").strip().lower()
+    if forced in ("cpu", "cuda", "mps"):
+        return forced
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return "cuda"
+        if sys.platform == "darwin" and torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def _model_fp16(model) -> bool:
+    try:
+        import torch
+        return next(model.parameters()).dtype == torch.float16
+    except Exception:
+        return False
+
+
 def get_whisper_model():
     global _WHISPER_MODEL
     with _WHISPER_LOCK:
@@ -296,14 +320,18 @@ def get_whisper_model():
             try:
                 import whisper
                 import torch
-                device = "cuda" if torch.cuda.is_available() else "cpu"
+                device = _whisper_device()
                 # Prefer 'large-v3-turbo' / 'turbo' for state-of-the-art accuracy on mixed Indonesian-English speech
                 # Falls back to 'small', then 'base' if larger models cannot be loaded
                 loaded = False
                 for model_candidate in ["large-v3-turbo", "turbo", "small", "base"]:
                     try:
                         logger.info(f"Loading Whisper '{model_candidate}' model on {device.upper()} for high-accuracy bilingual transcription...")
-                        _WHISPER_MODEL = whisper.load_model(model_candidate, device=device)
+                        if device == "mps":
+                            # load on CPU (sparse alignment buffers can't be created on MPS), then move + fp16
+                            _WHISPER_MODEL = whisper.load_model(model_candidate, device="cpu").to("mps").half()
+                        else:
+                            _WHISPER_MODEL = whisper.load_model(model_candidate, device=device)
                         loaded = True
                         break
                     except Exception as e_cand:
@@ -762,10 +790,65 @@ def compute_audio_energy_heatmap(file_path: Union[str, Path], duration: float, n
     return heatmap
 
 
+class TranscriptionCancelled(Exception):
+    """Raised inside Whisper's decode loop when the caller gave up (client disconnected)."""
+
+
+class _WhisperProgress:
+    """
+    Stand-in for the ``tqdm`` module inside ``whisper.transcribe``: reports real progress (percent + ETA)
+    through ``progress_callback`` and aborts the decode loop as soon as ``cancel_event`` is set, so a
+    cancelled analysis frees the shared Whisper lock instead of blocking the next one for minutes.
+    """
+
+    def __init__(self, progress_callback=None, cancel_event=None):
+        self.cb = progress_callback
+        self.cancel_event = cancel_event
+        outer = self
+
+        class _Bar:
+            def __init__(self, total=None, **_kw):
+                self.total = float(total or 0)
+                self.n = 0.0
+                self.t0 = time.time()
+                self.last = 0.0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def update(self, n=1):
+                self.n += n
+                if outer.cancel_event is not None and outer.cancel_event.is_set():
+                    raise TranscriptionCancelled("Transcription cancelled")
+                now = time.time()
+                if outer.cb and self.total and now - self.last >= 1.5:
+                    self.last = now
+                    frac = min(1.0, self.n / self.total)
+                    elapsed = now - self.t0
+                    eta = (elapsed / frac - elapsed) if frac > 0.02 else None
+                    audio_min = self.total / 100.0 / 60.0  # whisper counts 10 ms mel frames
+                    eta_txt = f" · ~{int(eta // 60)}m {int(eta % 60):02d}s left" if eta is not None else ""
+                    try:
+                        outer.cb("Transcribing with Whisper",
+                                 f"Whisper AI {int(frac * 100)}% of {audio_min:.0f} min audio{eta_txt}",
+                                 30 + int(frac * 65))
+                    except Exception:
+                        pass
+
+            def close(self):
+                pass
+
+        self.tqdm = _Bar
+
+
 def transcribe_local_video_file(
     file_path: Union[str, Path],
     progress_callback=None,
-    target_language: Optional[str] = None
+    target_language: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> List[Dict[str, Any]]:
     """
     Transcribes speech from a local video or audio file using OpenAI Whisper.
@@ -777,13 +860,6 @@ def transcribe_local_video_file(
     if not p.exists():
         raise FileNotFoundError(f"File not found: {p}")
 
-    whisper_model = get_whisper_model()
-    if whisper_model is None:
-        raise RuntimeError(
-            "Whisper speech recognition model could not be loaded on this system. "
-            "Please ensure `openai-whisper` is installed and FFmpeg is in PATH."
-        )
-
     if progress_callback:
         progress_callback("Running Whisper AI", f"Extracting dialogue from {p.name} with Whisper...", 30)
 
@@ -794,8 +870,19 @@ def transcribe_local_video_file(
         else "Video dialogue transcript in English. Conversational, gaming, slang, and clear speech." if target_language == "en"
         else "Transkrip video percakapan bilingual Bahasa Indonesia dan English."
     )
-    import torch
-    use_fp16 = bool(torch.cuda.is_available())
+
+    # Apple Silicon: mlx-whisper is ~2.6x faster than PyTorch on the GPU (and ~4x CPU) with the same model.
+    mlx_result = _transcribe_with_mlx(p, whisper_prompt, target_language, progress_callback, cancel_event)
+    if mlx_result is not None:
+        return _segments_to_lines(mlx_result.get("segments", []), p.name)
+
+    whisper_model = get_whisper_model()
+    if whisper_model is None:
+        raise RuntimeError(
+            "Whisper speech recognition model could not be loaded on this system. "
+            "Please ensure `openai-whisper` is installed and FFmpeg is in PATH."
+        )
+    use_fp16 = _model_fp16(whisper_model)
     transcribe_kwargs: Dict[str, Any] = {
         "word_timestamps": False,  # Dialogue segment detection does not need word timestamps; avoids find_alignment DTW tensor shape mismatch
         "fp16": use_fp16,
@@ -807,7 +894,13 @@ def transcribe_local_video_file(
         transcribe_kwargs["language"] = target_language
 
     result = None
+    import whisper  # noqa: F401  (registers the submodule)
+    _wt = sys.modules["whisper.transcribe"]
     with _WHISPER_LOCK:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscriptionCancelled("Transcription cancelled")
+        _orig_tqdm = _wt.tqdm
+        _wt.tqdm = _WhisperProgress(progress_callback, cancel_event)
         try:
             result = whisper_model.transcribe(str(p), **transcribe_kwargs)
         except RuntimeError as e:
@@ -816,7 +909,7 @@ def transcribe_local_video_file(
                 logger.warning(f"Whisper attention tensor mismatch ({e}), retrying without prompt/condition...")
                 minimal_kwargs: Dict[str, Any] = {
                     "word_timestamps": False,
-                    "fp16": False,
+                    "fp16": _model_fp16(whisper_model),
                     "verbose": False,
                     "condition_on_previous_text": False,
                 }
@@ -825,11 +918,65 @@ def transcribe_local_video_file(
                 result = whisper_model.transcribe(str(p), **minimal_kwargs)
             else:
                 raise
+        finally:
+            _wt.tqdm = _orig_tqdm
 
     if not result:
         return []
 
-    segments = result.get("segments", [])
+    return _segments_to_lines(result.get("segments", []), p.name)
+
+
+MLX_WHISPER_MODEL = os.environ.get("CHEATCLIP_MLX_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
+
+
+def _mlx_whisper_available() -> bool:
+    if sys.platform != "darwin" or os.environ.get("CHEATCLIP_WHISPER_DEVICE", "").strip().lower() in ("cpu", "mps", "cuda"):
+        return False
+    try:
+        import importlib.util
+        return importlib.util.find_spec("mlx_whisper") is not None
+    except Exception:
+        return False
+
+
+def _transcribe_with_mlx(p: Path, prompt: str, target_language: Optional[str], progress_callback=None,
+                         cancel_event: Optional[threading.Event] = None) -> Optional[Dict[str, Any]]:
+    """Whisper via mlx-whisper on Apple Silicon. None when unavailable or failed (caller falls back to PyTorch)."""
+    if not _mlx_whisper_available():
+        return None
+    try:
+        import mlx_whisper  # noqa: F401  (registers the submodule)
+    except Exception as e:
+        logger.info(f"mlx-whisper not usable ({e}); using PyTorch Whisper.")
+        return None
+    mt = sys.modules["mlx_whisper.transcribe"]
+    kwargs: Dict[str, Any] = {
+        "path_or_hf_repo": MLX_WHISPER_MODEL,
+        "verbose": False,
+        "condition_on_previous_text": False,
+        "initial_prompt": prompt,
+    }
+    if target_language in ("id", "en"):
+        kwargs["language"] = target_language
+    with _WHISPER_LOCK:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscriptionCancelled("Transcription cancelled")
+        orig = mt.tqdm
+        mt.tqdm = _WhisperProgress(progress_callback, cancel_event)
+        try:
+            logger.info(f"Transcribing with mlx-whisper ({MLX_WHISPER_MODEL}) on Apple GPU...")
+            return mlx_whisper.transcribe(str(p), **kwargs)
+        except TranscriptionCancelled:
+            raise
+        except Exception as e:
+            logger.warning(f"mlx-whisper failed ({e}); falling back to PyTorch Whisper.")
+            return None
+        finally:
+            mt.tqdm = orig
+
+
+def _segments_to_lines(segments: List[Dict[str, Any]], name: str) -> List[Dict[str, Any]]:
     transcript_lines = []
 
     for seg in segments:
@@ -845,7 +992,7 @@ def transcribe_local_video_file(
             "duration": dur
         })
 
-    logger.info(f"Whisper transcribed {len(transcript_lines)} dialogue segments from {p.name}")
+    logger.info(f"Whisper transcribed {len(transcript_lines)} dialogue segments from {name}")
     return transcript_lines
 
 
@@ -1937,8 +2084,7 @@ def transcribe_clip_words(
 
             initial_prompt = f"{base_prompt} {context_hint}".strip() if context_hint else base_prompt
 
-            import torch
-            use_fp16 = bool(torch.cuda.is_available())
+            use_fp16 = _model_fp16(whisper_model)
             transcribe_kwargs: Dict[str, Any] = {
                 "word_timestamps": True,
                 "fp16": use_fp16,
@@ -1960,7 +2106,7 @@ def transcribe_clip_words(
                     logger.warning(f"Whisper word_timestamps failed ({w_err}). Retrying with standard segment timestamps...")
                     safe_kwargs = {
                         "word_timestamps": False,
-                        "fp16": False,
+                        "fp16": _model_fp16(whisper_model),
                         "verbose": False,
                         "condition_on_previous_text": False,
                     }
@@ -2569,6 +2715,11 @@ def escape_ass_text(text: str) -> str:
     return str(text).replace("{", "｛").replace("}", "｝").replace("\\", "＼")
 
 
+# Gap between caption words. Bold display fonts have a narrow space, the thick outline eats into it and the
+# active word pops to 116%, so a plain " " made words touch. The space glyph is stretched instead.
+ASS_WORD_SEP = r"{\fscx210}\h{\fscx100}"
+
+
 def generate_ass_file(
     words: List[Dict[str, Any]],
     style_preset: str,
@@ -3052,7 +3203,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 chunk_bounds[0] = (0.0, c_e)
             else:
                 chunk_bounds[0] = (first_speech_time, c_e)
-                intro_text = " ".join(item["word_text"] for item in chunks[0])
+                intro_text = ASS_WORD_SEP.join(item["word_text"] for item in chunks[0])
                 events.append(
                     f"Dialogue: 0,0:00:00.00,{format_ass_timestamp(first_speech_time)},SubStyle,,0,0,0,,{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})}}{intro_text}"
                 )
@@ -3066,7 +3217,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             if caption_mode == "static":
                 # No per-word animation: the whole short phrase fades in once and stays until the next chunk
-                static_text = " ".join(item["word_text"] for item in chunk)
+                static_text = ASS_WORD_SEP.join(item["word_text"] for item in chunk)
                 events.append(
                     f"Dialogue: 0,{format_ass_timestamp(c_start)},{format_ass_timestamp(c_end)},SubStyle,,0,0,0,,"
                     f"{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})\\fad(70,0)}}{static_text}"
@@ -3167,7 +3318,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     else:
                         line_parts.append(w_txt)
 
-                styled_line = " ".join(line_parts)
+                styled_line = ASS_WORD_SEP.join(line_parts)
                 # Lock position to sub_y with \q2\an{sub_align}\pos(center_x, sub_y)
                 events.append(
                     f"Dialogue: 0,{format_ass_timestamp(w_start)},{format_ass_timestamp(w_end)},SubStyle,,0,0,0,,{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})}}{styled_line}"
@@ -3175,7 +3326,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             # Keep caption text visible during natural speech pauses until next chunk starts
             if idle_slice and idle_slice[1] > idle_slice[0]:
-                unhighlighted_tail = " ".join(item["word_text"] for item in chunk)
+                unhighlighted_tail = ASS_WORD_SEP.join(item["word_text"] for item in chunk)
                 events.append(
                     f"Dialogue: 0,{format_ass_timestamp(idle_slice[0])},{format_ass_timestamp(idle_slice[1])},SubStyle,,0,0,0,,{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})}}{unhighlighted_tail}"
                 )
@@ -3845,7 +3996,21 @@ def render_clip_to_mp4(
     keep_segments: Optional[List[Tuple[float, float]]] = None,
     zoom_windows: Optional[List[Tuple[float, float]]] = None,
     zoom_strength: float = 1.12,
-    audio_cleanup: str = "off"
+    audio_cleanup: str = "off",
+    auto_split: bool = True,
+    speaker_colors: bool = True,
+    speaker_badges: bool = False,
+    speaker_badge_side: str = "left",
+    speaker_badge_y: float = 15.5,
+    speaker_profiles: Optional[List[Dict[str, Any]]] = None,
+    moments_plan: Optional[Dict[str, Any]] = None,
+    effect_sfx: bool = False,
+    progress_bar: bool = False,
+    handle_text: Optional[str] = None,
+    handle_size: int = 44,
+    handle_opacity: float = 0.6,
+    handle_x_percent: float = 50.0,
+    handle_y_percent: float = 55.0,
 ) -> str:
     """
     Renders the final 1080x1920 short-form video with layout, aspect ratio, titles, subtitles,
@@ -3892,24 +4057,54 @@ def render_clip_to_mp4(
         if cut_audio_label:
             audio_source_label = cut_audio_label
 
+    detected_speakers: Dict[int, Dict[str, Any]] = {}
+    badge_specs: List[Tuple[str, str]] = []   # (png path, enable expression)
     # Per-shot framing: multi-camera edits (podcasts) re-centre the speaker after every cut.
     if (enable_face_tracking and crop_x_percent is None and streamer_preset == "none"
             and normalize_aspect_ratio_for_shots(aspect_ratio)):
         try:
             from backend.video.shot_framing import detect_shot_framing, remap_shots
             shots = detect_shot_framing(video_path, YUNET_MODEL_PATH, fallback_cx=float(face_box.get("cx", 0.5)),
-                                        fallback_cy=float(face_box.get("cy", 0.35)))
+                                        fallback_cy=float(face_box.get("cy", 0.35)), allow_split=auto_split,
+                                        speakers_out=detected_speakers)
             if shots:
                 face_box = {**face_box, "shots": remap_shots(shots, keep_segments)}
+                if effect_sfx and moments_plan is not None:
+                    from backend.video.effects import shot_switch_times
+                    from backend.video.moments import sfx_events
+                    moments_plan["sfx"] = sfx_events(moments_plan, shot_switch_times(face_box["shots"]))
+                if speaker_colors and ass_subtitles_path and os.path.exists(ass_subtitles_path):
+                    from backend.video.shot_framing import recolor_ass_by_speaker
+                    n = recolor_ass_by_speaker(ass_subtitles_path, face_box["shots"])
+                    if n:
+                        logger.info(f"Speaker colours applied to {n} caption lines")
+                if speaker_badges and len(detected_speakers) >= 2:
+                    from backend.video.shot_framing import match_speaker_names
+                    from backend.video.speaker_badges import badge_windows, render_badge_png, speaker_ring_color
+                    names = match_speaker_names(detected_speakers, speaker_profiles or [])
+                    stamp = int(time.time() * 1000)
+                    for sid, info in detected_speakers.items():
+                        if float(info.get("seconds") or 0) < 2.0:
+                            continue  # extras passing through the frame
+                        wins = badge_windows(face_box["shots"], sid)
+                        if not wins:
+                            continue
+                        png = render_badge_png(info.get("photo"), names.get(sid, ""), speaker_ring_color(sid),
+                                               str(TEMP_DIR / f"badge_{stamp}_{sid}.png"), font_getter=get_font,
+                                               mirror=str(speaker_badge_side).lower() == "right")
+                        if png:
+                            badge_specs.append((png, "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in wins)))
                 logger.info(f"Per-shot framing: {len(shots)} shots -> " + ", ".join(f"{s['start']:.1f}s@{s['cx']:.2f}" for s in shots))
         except Exception as shot_err:
             logger.warning(f"Per-shot framing skipped: {shot_err}")
 
     zoom_filter = None
-    if zoom_windows and streamer_preset == "none":
+    punch_windows = list((moments_plan or {}).get("punch") or [])
+    if (zoom_windows or punch_windows) and streamer_preset == "none":
         canvas_w_z = 1920 if aspect_ratio == "16:9_landscape" else 1080
         canvas_h_z = 1080 if aspect_ratio == "16:9_landscape" else 1920
-        zoom_filter = build_zoom_filter(zoom_windows, canvas_w_z, canvas_h_z, strength=zoom_strength)
+        zoom_filter = build_zoom_filter(zoom_windows or [], canvas_w_z, canvas_h_z, strength=zoom_strength,
+                                        punch=[tuple(w) for w in punch_windows])
 
     filter_complex, out_video_map = build_ffmpeg_filtergraph(
         input_label=video_input_label,
@@ -3949,6 +4144,61 @@ def render_clip_to_mp4(
         overlay_title_cmd = f"{out_video_map}[{t_idx}:v]overlay=0:0{enable_expr}[v_with_title_overlay]"
         filter_chains.append(overlay_title_cmd)
         out_video_map = "[v_with_title_overlay]"
+
+    # 1b. Optional "who is talking" badges (round face photo + name) while each speaker is on screen
+    if badge_specs:
+        from backend.video.speaker_badges import BADGE_X, BADGE_Y_PERCENT
+        canvas_h_b = 1080 if aspect_ratio == "16:9_landscape" else 1920
+        badge_y = int(canvas_h_b * max(3.0, min(85.0, float(speaker_badge_y or BADGE_Y_PERCENT))) / 100.0)
+        badge_x = f"main_w-overlay_w-{BADGE_X}" if str(speaker_badge_side).lower() == "right" else str(BADGE_X)
+        for k, (png, enable) in enumerate(badge_specs):
+            b_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-loop", "1", "-t", f"{dur + 1:.2f}", "-i", str(png)])
+            filter_chains.append(
+                f"{out_video_map}[{b_idx}:v]overlay=x={badge_x}:y={badge_y}:shortest=0:eof_action=pass:"
+                f"enable='{enable}'[v_badge{k}]"
+            )
+            out_video_map = f"[v_badge{k}]"
+
+    # 1c. AI moments: emoji next to keyword pop-ups, B-roll cards (fade + slide)
+    if moments_plan:
+        from backend.video.effects import overlay_chain
+        fx_n = 0
+        for item in moments_plan.get("overlays", []):
+            vid = item.get("video")
+            if vid and os.path.exists(vid):
+                # Library video B-roll: framed card that plays from its start during [start, end]
+                a_v, b_v = float(item["start"]), float(item["end"])
+                v_idx = input_idx_counter
+                input_idx_counter += 1
+                extra_input_args.extend(["-t", f"{b_v - a_v + 0.2:.2f}", "-i", str(vid)])
+                filter_chains.append(
+                    f"[{v_idx}:v]scale=780:-2,pad=iw+24:ih+24:12:12:white,format=rgba,"
+                    f"setpts=PTS-STARTPTS+{a_v:.3f}/TB,fade=t=in:st={a_v:.3f}:d=0.14:alpha=1,"
+                    f"fade=t=out:st={max(a_v + 0.05, b_v - 0.18):.3f}:d=0.18:alpha=1[fxv{fx_n}];"
+                    f"{out_video_map}[fxv{fx_n}]overlay=x={item.get('x', '(main_w-overlay_w)/2')}:y={item.get('y', '230')}:"
+                    f"eof_action=pass:enable='between(t,{a_v:.3f},{b_v:.3f})'[v_fx{fx_n}]"
+                )
+                out_video_map = f"[v_fx{fx_n}]"
+                fx_n += 1
+                continue
+            png = item.get("png")
+            if not png or not os.path.exists(png):
+                continue
+            fx_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-loop", "1", "-t", f"{dur + 1:.2f}", "-i", str(png)])
+            filter_chains.append(overlay_chain(fx_idx, out_video_map, f"[v_fx{fx_n}]", float(item["start"]), float(item["end"]),
+                                               str(item.get("x", "(main_w-overlay_w)/2")), str(item.get("y", "300"))))
+            out_video_map = f"[v_fx{fx_n}]"
+            fx_n += 1
+
+    # 1d. Progress bar at the top that fills over the clip
+    if progress_bar and aspect_ratio != "16:9_landscape":
+        from backend.video.finishing import progress_bar_chain
+        filter_chains.append(progress_bar_chain(out_video_map, "[v_progress]", dur))
+        out_video_map = "[v_progress]"
 
     # 2. Apply Watermark Overlay
     if watermark_enabled and float(watermark_size) > 0:
@@ -4021,6 +4271,27 @@ def render_clip_to_mp4(
                 filter_chains.append(drawtext_cmd)
                 out_video_map = "[v_watermarked]"
 
+    # 2b. Text handle (@account): its own position / size, shown together with any image watermark
+    if handle_text and handle_text.strip():
+        h_png = render_text_watermark_png(
+            text=handle_text.strip(),
+            output_png_path=str(TEMP_DIR / f"handle_{int(time.time() * 1000)}.png"),
+            font_name="Montserrat",
+            font_size=max(14, min(300, int(handle_size or 44))),
+            border_width=max(2, int((handle_size or 44) * 0.055)),
+        )
+        if h_png and os.path.exists(h_png):
+            h_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-i", str(h_png)])
+            h_op = max(0.05, min(1.0, float(handle_opacity)))
+            filter_chains.append(f"[{h_idx}:v]format=rgba,colorchannelmixer=aa={h_op:.2f}[handle_proc]")
+            filter_chains.append(
+                f"{out_video_map}[handle_proc]overlay=x='main_w*{float(handle_x_percent) / 100.0:.4f}-overlay_w/2':"
+                f"y='main_h*{float(handle_y_percent) / 100.0:.4f}-overlay_h/2':eval=init[v_handle]"
+            )
+            out_video_map = "[v_handle]"
+
     # 2. Audio Processing (Original Audio with Boost, BGM with start offset, and Hook SFX at frame 0)
     audio_inputs_to_mix = []
     if has_orig_audio:
@@ -4063,6 +4334,20 @@ def render_clip_to_mp4(
             f"[{sfx_idx}:a]asetpts=PTS-STARTPTS,atrim=end={dur:.2f},volume={sfx_vol:.3f}[sfx_proc]"
         )
         audio_inputs_to_mix.append("[sfx_proc]")
+
+    # AI moment sound cues (ding / boom / whoosh), each delayed to its moment
+    if effect_sfx and moments_plan and has_orig_audio:
+        from backend.video.effects import SFX_VOLUME, sfx_path
+        for n_sfx, (t_sfx, kind) in enumerate(moments_plan.get("sfx", [])[:16]):
+            wav = sfx_path(kind)
+            if not wav or t_sfx >= dur - 0.1:
+                continue
+            s_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-i", wav])
+            ms = int(max(0.0, float(t_sfx)) * 1000)
+            filter_chains.append(f"[{s_idx}:a]adelay={ms}|{ms},volume={SFX_VOLUME.get(kind, 0.5):.2f}[fxa{n_sfx}]")
+            audio_inputs_to_mix.append(f"[fxa{n_sfx}]")
 
     # Mix audio streams together
     if len(audio_inputs_to_mix) > 1:
@@ -4197,6 +4482,70 @@ def render_clip_to_mp4(
     if progress_callback:
         progress_callback(1.0)
     return str(output_mp4_path)
+
+
+def preview_clip_file(video_url: str, video_id: str, start: float, end: float,
+                      cookies_content: Optional[str] = None) -> Optional[str]:
+    """
+    Small (<=360p, no audio) copy of [start, end) of the source, used to compute the framing timeline the
+    Studio preview follows. Cached in TEMP_DIR/frames. Time base: 0.0 = ``start`` (keyframes forced at the
+    cut so the timeline lines up with the preview player).
+    """
+    frames_dir = TEMP_DIR / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = re.sub(r'[^a-zA-Z0-9_-]', '_', video_id)
+    out = frames_dir / f"pv_{safe_id}_{start:.2f}_{end:.2f}.mp4"
+    if out.exists() and out.stat().st_size > 10000:
+        return str(out)
+    dur = max(1.0, end - start)
+
+    local_source = None
+    clean_vurl = urllib.parse.unquote(video_url.strip()) if video_url else ""
+    clean_vbase = os.path.basename(clean_vurl.split("?")[0]) if clean_vurl else ""
+    if clean_vurl and os.path.exists(clean_vurl):
+        local_source = Path(clean_vurl)
+    elif clean_vbase and (UPLOADS_DIR / clean_vbase).exists():
+        local_source = UPLOADS_DIR / clean_vbase
+    elif (UPLOADS_DIR / f"{safe_id}.mp4").exists():
+        local_source = UPLOADS_DIR / f"{safe_id}.mp4"
+
+    tmp = frames_dir / f"pvsrc_{safe_id}_{int(start * 100)}.mp4"
+    src_offset = 0.0
+    try:
+        if local_source is not None:
+            src, src_offset = local_source, start
+        else:
+            from backend.utils.text import is_twitch_url, extract_twitch_info, get_twitch_canonical_url
+            if video_url and is_twitch_url(video_url):
+                tw = extract_twitch_info(video_url)
+                url = get_twitch_canonical_url(tw) if tw else video_url.strip()
+            else:
+                url = video_url.strip() if video_url and video_url.startswith("http") else f"https://www.youtube.com/watch?v={video_id}"
+            with ephemeral_cookies_file(cookies_content) as temp_cookies:
+                base_cmd = get_yt_dlp_base_cmd(include_cookies=True, cookies_path=temp_cookies)
+                subprocess.run([
+                    *base_cmd, "-f", "18/best[height<=480]/best",
+                    "--download-sections", f"*{format_section_time(start)}-{format_section_time(end)}",
+                    "--force-keyframes-at-cuts", "-o", str(tmp), "--no-warnings", url,
+                ], capture_output=True, text=True, timeout=max(60, int(dur * 3)))
+            if not (tmp.exists() and tmp.stat().st_size > 10000):
+                return None
+            src = tmp
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{src_offset:.3f}", "-i", str(src),
+            "-t", f"{dur:.3f}", "-an", "-vf", "scale='min(640,iw)':-2", "-c:v", "libx264", "-preset", "ultrafast",
+            "-crf", "30", str(out),
+        ], capture_output=True, timeout=max(60, int(dur * 2)))
+    except Exception as e:
+        logger.warning(f"Preview clip extraction failed: {e}")
+        return None
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+    return str(out) if out.exists() and out.stat().st_size > 10000 else None
 
 
 def extract_clip_frame(video_url: str, video_id: str, timestamp: float = 0.0, cookies_content: Optional[str] = None) -> Optional[str]:

@@ -378,7 +378,7 @@
 .btnSave {
   background: var(--gradient-primary);
   border: 1px solid var(--primary);
-  color: #fff;
+  color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.78rem;
   font-weight: 800;
@@ -484,7 +484,7 @@
   flex: 1;
   background: var(--status-error);
   border: 1px solid var(--status-error);
-  color: #fff;
+  color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.78rem;
   font-weight: 800;

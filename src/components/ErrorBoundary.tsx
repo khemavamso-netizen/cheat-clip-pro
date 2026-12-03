@@ -43,7 +43,7 @@ export class ErrorBoundary extends Component<Props, State> {
             alignItems: 'center',
             justifyContent: 'center',
             padding: '2.5rem 1.5rem',
-            color: '#f4f4f5',
+            color: 'var(--text-primary)',
             fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
             textAlign: 'center',
             boxSizing: 'border-box',
@@ -51,7 +51,7 @@ export class ErrorBoundary extends Component<Props, State> {
         >
           <div
             style={{
-              background: '#09080e',
+              background: 'var(--bg-input)',
               border: '1.5px solid #ff1e27',
               padding: '2.5rem 2rem',
               maxWidth: '680px',

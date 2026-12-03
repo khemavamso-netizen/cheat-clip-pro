@@ -254,22 +254,37 @@ def build_zoom_filter(
     strength: float = 1.12,
     fps: int = 30,
     focus_y: float = 0.42,
+    punch: Sequence[Segment] = (),
+    punch_strength: float = 1.3,
 ) -> Optional[str]:
     """
     Punch-in zoom with a ~0.1s ease via zoompan (fixed output size, so the filtergraph is never reconfigured).
     Source is normalised to `fps` first so output frame number maps directly to time.
+    ``punch`` windows (AI punchline) zoom harder and faster with a short decaying shake.
     """
-    if not windows:
+    if not windows and not punch:
         return None
     z = max(1.02, min(1.4, float(strength)))
+    zp = max(1.05, min(1.5, float(punch_strength)))
     ease = 0.10
-    terms = []
-    for a, b in windows:
-        terms.append(f"clip(min((on/{fps}-{a:.3f})/{ease},({b:.3f}-on/{fps})/{ease}),0,1)")
-    zexpr = f"1+{z - 1.0:.3f}*max(0,min(1,{'+'.join(terms)}))"
+
+    def activity(segs, e):
+        terms = [f"clip(min((on/{fps}-{a:.3f})/{e},({b:.3f}-on/{fps})/{e}),0,1)" for a, b in segs]
+        return f"max(0,min(1,{'+'.join(terms)}))"
+
+    parts = []
+    if windows:
+        parts.append(f"{z - 1.0:.3f}*{activity(windows, ease)}")
+    shake = "0"
+    if punch:
+        parts.append(f"{zp - 1.0:.3f}*{activity(punch, 0.06)}")
+        # decaying shake during the first 0.45 s of each punch
+        shake_terms = [f"between(on/{fps},{a:.3f},{a + 0.45:.3f})*(1-(on/{fps}-{a:.3f})/0.45)" for a, _ in punch]
+        shake = f"14*sin(on*2.7)*({'+'.join(shake_terms)})"
+    zexpr = f"1+{'+'.join(parts)}"
     return (
         f"fps={fps},zoompan=z='{zexpr}':"
-        f"x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*{focus_y:.2f}':d=1:s={canvas_w}x{canvas_h}:fps={fps}"
+        f"x='max(0,min(iw-iw/zoom,(iw-iw/zoom)/2+{shake}))':y='(ih-ih/zoom)*{focus_y:.2f}':d=1:s={canvas_w}x{canvas_h}:fps={fps}"
     )
 
 
@@ -283,3 +298,62 @@ def build_audio_cleanup_chain(level: str) -> Optional[str]:
     if lvl == "strong":
         return "highpass=f=90,lowpass=f=14000,afftdn=nr=20:nf=-32,acompressor=threshold=-22dB:ratio=3.5:attack=5:release=100,loudnorm=I=-15:TP=-1.5:LRA=9"
     return None
+
+
+# ---------------------------------------------------------------- smart trim (clip edges)
+
+def smart_trim_window(
+    words: Sequence[Dict[str, Any]],
+    clip_duration: float,
+    shot_cuts: Sequence[float] = (),
+    pre_roll: float = 0.12,
+    tail: float = 0.28,
+    edge_shot: float = 0.6,
+) -> Optional[Segment]:
+    """
+    Tidier clip edges from word timings (clip-local seconds). Returns (start, end) or None when the clip
+    already starts/ends cleanly.
+
+    * start just before the first complete word (drops dead air before speech)
+    * end just after the last complete word; a word cut off by the clip end is dropped
+    * a camera cut within ``edge_shot`` of either edge becomes the edge, so no 1-frame flash of another shot
+    """
+    dur = float(clip_duration)
+    ws = _clean_words(words, dur)
+    if dur < 3.0 or not ws:
+        return None
+
+    start = 0.0
+    first = ws[0]
+    # (A first word at 0.0 is not treated as cut off: word timing snaps speech within 0.75 s to 0.0.)
+    if first["start"] > pre_roll + 0.05:
+        start = max(0.0, first["start"] - pre_roll)
+
+    last = ws[-1]
+    if last["end"] >= dur - 0.04 and len(ws) > 1:
+        last = ws[-2]  # last word runs into the clip end -> likely cut off
+    end = min(dur, last["end"] + tail)
+
+    # Snap an edge to a nearby camera cut only when that cut does not slice a word (speech always wins)
+    for c in sorted(shot_cuts):
+        if start < c <= start + edge_shot and first["start"] >= c - 0.05:
+            start = c
+        if end - edge_shot <= c < end and last["end"] <= c + 0.05:
+            end = c
+            break
+
+    if end - start < max(2.0, dur * 0.5):
+        return None  # never shrink a clip drastically
+    if start < 0.05 and end > dur - 0.05:
+        return None
+    return (round(start, 3), round(end, 3))
+
+
+def intersect_segments(segments: Sequence[Segment], window: Segment) -> List[Segment]:
+    a, b = window
+    out = []
+    for s, e in segments:
+        s2, e2 = max(s, a), min(e, b)
+        if e2 - s2 >= _MIN_SEGMENT:
+            out.append((round(s2, 3), round(e2, 3)))
+    return out

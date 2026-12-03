@@ -21,8 +21,10 @@ import {
 } from 'lucide-react';
 import { HeatmapTimeline } from '../HeatmapTimeline';
 import { useLanguage } from '../../locales';
+import PlatformPostBox from '../PlatformPostBox';
+import CompilePanel, { type CompileClip } from '../CompilePanel';
 import type { HistoryEntry, AnalyzeResponse, ViralClip } from '../../types';
-import { formatSeconds, extractHashtagsAndText, buildPostText } from '../../utils/formatUtils';
+import { formatSeconds, extractHashtagsAndText } from '../../utils/formatUtils';
 import { durationWarning, getActivePreset } from '../../utils/campaignPresets';
 
 export interface RecommendedClipsTabProps {
@@ -69,7 +71,7 @@ export interface RecommendedClipsTabProps {
   startTracking: () => void;
   stopTracking: () => void;
   playClip: (clip: ViralClip) => void;
-  subtitlesSource: 'youtube' | 'manual';
+  subtitlesSource: 'youtube' | 'manual' | 'ai';
   selectedModel: string;
   // Search & Filters
   searchQuery: string;
@@ -106,6 +108,7 @@ export interface RecommendedClipsTabProps {
   // Navigation
   setWorkflowTab: (tab: 'source' | 'clips' | 'clipper') => void;
   onAutoFinish?: (count: number) => void;
+  onCompileRender?: (clips: CompileClip[], title: string) => void;
   isRendering?: boolean;
 }
 
@@ -184,9 +187,10 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
   leftPanelRef,
   setWorkflowTab,
   onAutoFinish,
+  onCompileRender,
   isRendering,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
 
   const toggleTimestampMenu = (target: 'toolbar' | 'overview', e: React.MouseEvent) => {
     e.stopPropagation();
@@ -399,7 +403,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                           }}
                           style={{
                             fontSize: '0.74rem',
-                            color: '#fff',
+                            color: 'var(--text-primary)',
                             background: '#ff1e27',
                             border: '1px solid #ff1e27',
                             borderRadius: 'var(--radius)',
@@ -1330,6 +1334,16 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                           onAutoFinish={onAutoFinish}
                         />
                       )}
+                      {onCompileRender && (
+                        <CompilePanel
+                          result={result}
+                          history={history}
+                          disabled={isRendering}
+                          uiLang={language === 'en' ? 'en' : 'id'}
+                          labels={t.results.compile}
+                          onRender={onCompileRender}
+                        />
+                      )}
 
                       {/* Analysis Metadata Info Bar */}
                       <div style={{
@@ -1339,7 +1353,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         gap: '1rem',
                         padding: '0.6rem 1rem',
                         borderRadius: 'var(--radius)',
-                        background: '#0e0e14',
+                        background: 'var(--bg-input)',
                         border: '1px solid var(--border-color)',
                         fontSize: '0.8rem',
                         color: 'var(--text-secondary)',
@@ -1640,26 +1654,17 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                     </div>
                                   )}
                                   {clip.caption_suggestion && (
-                                    <div className="suggestion-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
-                                      <div style={{ flex: 1 }}>
-                                        <span className="suggestion-label">{t.results.captionPrefix}</span>{' '}
-                                        <span className="suggestion-value" style={{ whiteSpace: 'pre-line' }}>
-                                          {buildPostText(clip.caption_suggestion, clip.hashtag_suggestion)}
-                                        </span>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        className="copy-mini-btn"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleCopyText(buildPostText(clip.caption_suggestion, clip.hashtag_suggestion), 'Caption');
-                                        }}
-                                        title={t.results.copyCaptionTooltip}
-                                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.25rem', whiteSpace: 'nowrap' }}
-                                      >
-                                        <Copy size={12} /> {t.results.copyPostReady}
-                                      </button>
-                                    </div>
+                                    <PlatformPostBox
+                                      clip={clip}
+                                      uiLang={language === 'en' ? 'en' : 'id'}
+                                      onCopy={handleCopyText}
+                                      labels={{
+                                        caption: t.results.captionPrefix,
+                                        copy: t.results.copyPostReady,
+                                        copyTooltip: t.results.copyCaptionTooltip,
+                                        platforms: t.results.postPlatforms,
+                                      }}
+                                    />
                                   )}
                                 </div>
                               )}
@@ -1864,7 +1869,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
             {!result && history.length === 0 && (
               <div className="glass-panel" style={{ padding: '3.5rem 2rem', textAlign: 'center', borderRadius: 'var(--radius)', background: 'var(--bg-surface)', border: '1px solid var(--border-color)' }}>
                 <span style={{ fontSize: '2rem', color: 'var(--primary)', display: 'block', marginBottom: '1rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}></span>
-                <h3 style={{ fontSize: '1.1rem', color: '#fff', marginBottom: '0.5rem', fontWeight: 600 }}>Belum Ada Klip yang Dianalisis</h3>
+                <h3 style={{ fontSize: '1.1rem', color: 'var(--text-primary)', marginBottom: '0.5rem', fontWeight: 600 }}>Belum Ada Klip yang Dianalisis</h3>
                 <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>Silakan masukkan URL YouTube, link Google Drive, atau unggah video di tab Sumber.</p>
                 <button
                   type="button"

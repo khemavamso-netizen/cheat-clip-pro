@@ -6,7 +6,7 @@
   border-left: 3px solid var(--primary);
   border-radius: var(--radius);
   padding: 1.5rem;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
   margin-top: 0;
   margin-bottom: 0;
   transition: all 0.2s ease;
@@ -21,7 +21,7 @@
   background: var(--bg-main);
   border: 1px solid var(--border-color);
   border-radius: var(--radius);
-  color: #fff;
+  color: var(--text-primary);
   padding: 0.5rem 0.85rem 0.5rem 2.2rem;
   font-family: var(--font-mono);
   font-size: 0.85rem;
@@ -33,7 +33,7 @@
 
 .history-search-input:focus {
   border-color: var(--primary);
-  background: #0d0c14;
+  background: var(--bg-input);
   box-shadow: none;
 }
 
@@ -52,7 +52,7 @@
 .history-entry-card:hover {
   background: #111018;
   border-color: var(--primary);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
 }
 
 /* Glowing text - Cyber Violet */
@@ -368,7 +368,7 @@
 .ai-stage-title {
   font-size: 0.95rem;
   font-weight: 700;
-  color: #fff;
+  color: var(--text-primary);
   display: flex;
   align-items: center;
   gap: 0.45rem;

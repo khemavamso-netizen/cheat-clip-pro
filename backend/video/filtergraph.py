@@ -232,11 +232,31 @@ def build_ffmpeg_filtergraph(
 
     elif aspect_ratio == "9:16" and crop_x_percent is None and face_box and face_box.get("shots"):
         # Full Bleed 9:16, re-centred on the speaker in every shot (crop x is evaluated per frame)
-        from backend.video.shot_framing import piecewise_crop_ratio_expr
+        from backend.video.shot_framing import (SPLIT_CROP_H, piecewise_crop_ratio_expr, split_crop_exprs,
+                                                split_enable_expr)
         cx_expr = piecewise_crop_ratio_expr(face_box["shots"], lambda cx: max(0.05, min(0.95, float(cx))))
-        filters.append(
-            f"[v_pts]crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos[layout_base]"
-        )
+        full_crop = f"crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos"
+        enable = split_enable_expr(face_box["shots"])
+        if enable:
+            # Two people trading lines: stacked halves (left person on top) shown only during split segments
+            halves = []
+            for part in ("top", "bottom"):
+                x_r, y_r = split_crop_exprs(face_box["shots"], part)
+                h = f"ih*{SPLIT_CROP_H}"
+                halves.append(
+                    f"crop={h}*9/8:{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':'max(0,min(ih-oh,ih*({y_r})-oh*0.38))',"
+                    f"scale=1080:960:flags=lanczos"
+                )
+            filters.append(
+                f"[v_pts]split=3[sv_full_raw][sv_top_raw][sv_bot_raw];"
+                f"[sv_full_raw]{full_crop}[sv_full];"
+                f"[sv_top_raw]{halves[0]}[sv_top];"
+                f"[sv_bot_raw]{halves[1]}[sv_bot];"
+                f"[sv_top][sv_bot]vstack=inputs=2,drawbox=x=0:y=957:w=1080:h=6:color=black@0.85:t=fill[sv_split];"
+                f"[sv_full][sv_split]overlay=0:0:enable='{enable}'[layout_base]"
+            )
+        else:
+            filters.append(f"[v_pts]{full_crop}[layout_base]")
         current_v = "[layout_base]"
 
     elif aspect_ratio == "9:16":

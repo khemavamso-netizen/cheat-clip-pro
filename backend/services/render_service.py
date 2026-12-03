@@ -288,7 +288,8 @@ async def render_single_batch_clip(
                 pass
 
         # Check if subtitles are actively enabled (must be enabled AND not set to style 'none')
-        subtitles_active = bool(getattr(settings, "subtitles_enabled", True)) and (settings.caption_style != "none")
+        cap_style = str(clip.get("caption_style_override") or settings.caption_style)  # A/B variants override it
+        subtitles_active = bool(getattr(settings, "subtitles_enabled", True)) and (cap_style != "none")
 
         # Editing: jump cuts / gap clips / punch-in zoom (all clip-local, see backend/video/edit_pipeline.py)
         from backend.video.edit_pipeline import (
@@ -298,8 +299,15 @@ async def render_single_batch_clip(
         gap_segments = normalize_segments(clip.get("segments"), start_t, end_t)
         want_cut = bool(getattr(settings, "remove_pauses", False) or getattr(settings, "remove_fillers", False))
         want_zoom = bool(getattr(settings, "punch_zoom", False))
+        want_cold_open = bool(getattr(settings, "cold_open", False))
+        want_smart_trim = bool(getattr(settings, "smart_trim", True))
+        want_kw = bool(getattr(settings, "ai_keywords", False))
+        want_punch = bool(getattr(settings, "ai_punch_zoom", False))
+        want_broll = bool(getattr(settings, "ai_broll", False))
+        want_sfx = bool(getattr(settings, "ai_sfx", False))
+        want_moments = want_kw or want_punch or want_broll or want_sfx
         words = []
-        if subtitles_active or want_cut or want_zoom or gap_segments:
+        if subtitles_active or want_cut or want_zoom or gap_segments or want_cold_open or want_smart_trim or want_moments:
             try:
                 words = await asyncio.to_thread(
                     transcribe_clip_words,
@@ -312,6 +320,9 @@ async def render_single_batch_clip(
             except Exception as ex:
                 logger.warning(f"Word timing unavailable, skipping cuts/zoom: {ex}")
                 words = []
+            if words and getattr(settings, "word_fixes", None):
+                from backend.video.finishing import apply_word_fixes
+                words = apply_word_fixes(words, settings.word_fixes)
 
         keep_segments = None
         zoom_windows = None
@@ -324,7 +335,34 @@ async def render_single_batch_clip(
                 max_pause=0.45 if getattr(settings, "remove_pauses", False) else 1e9,
                 remove_fillers=bool(getattr(settings, "remove_fillers", False)),
             )
-        if keep_segments:
+        # Smart trim: start on the first complete word, end after the last one, never on a 1-frame shot flash
+        if want_smart_trim and words and not gap_segments:
+            try:
+                from backend.video.edit_pipeline import intersect_segments, smart_trim_window
+                from backend.video.shot_framing import detect_cuts
+                shot_cuts = await asyncio.to_thread(detect_cuts, raw_path, duration_sec)
+                window = smart_trim_window(words, duration_sec, shot_cuts)
+                if window:
+                    keep_segments = intersect_segments(keep_segments, window) if keep_segments else [window]
+                    logger.info(f"Clip {idx}: smart trim -> {window[0]:.2f}-{window[1]:.2f}s of {duration_sec:.2f}s")
+            except Exception as trim_err:
+                logger.warning(f"Smart trim skipped: {trim_err}")
+
+        cold_open_applied = False
+        if want_cold_open:
+            from backend.video.hook_intro import plan_cold_open
+            hook_abs = clip.get("hook_time")
+            hook_local = (float(hook_abs) - start_t) if hook_abs is not None else None
+            plan = plan_cold_open(
+                words, duration_sec, hook_local,
+                float(getattr(settings, "cold_open_seconds", 2.5) or 2.5),
+                keep_segments, drop_fillers=bool(getattr(settings, "remove_fillers", False)),
+            )
+            if plan:
+                keep_segments, words, duration_sec = plan
+                cold_open_applied = True
+                logger.info(f"Clip {idx}: cold open {keep_segments[0][0]:.1f}-{keep_segments[0][1]:.1f}s, new duration {duration_sec:.1f}s")
+        if keep_segments and not cold_open_applied:
             words = remap_words(words, keep_segments, drop_fillers=bool(getattr(settings, "remove_fillers", False)))
             duration_sec = max(1.0, segments_duration(keep_segments))
             logger.info(f"Clip {idx}: {len(keep_segments)} kept segments, new duration {duration_sec:.1f}s")
@@ -332,13 +370,86 @@ async def render_single_batch_clip(
             cut_times = segment_offsets(keep_segments)[1:] if keep_segments else []
             zoom_windows = compute_zoom_windows(words, duration_sec, cut_times)
 
+        # AI moments: keywords + emoji, punchline zoom, B-roll images, sound cues
+        moments_plan = None
+        if want_moments and words:
+            from backend.video.moments import (_extract_json, ask_engine, build_prompt, heuristic_moments,
+                                               plan_moments, sfx_events)
+            clip_status["step_detail"] = "AI memilih momen (kata kunci, punchline, B-roll)..."
+            data = clip.get("ai_moments") if isinstance(clip.get("ai_moments"), dict) else None  # chosen in the preview
+            engine = getattr(settings, "ai_engine", None) or None
+            broll_mode = str(getattr(settings, "broll_source", "library") or "library").lower()
+            lib_tags = None
+            if want_broll and broll_mode in ("library", "both"):
+                from backend.services.broll_library import all_tags
+                lib_tags = all_tags()
+            if engine and not data:
+                raw = await ask_engine(engine, build_prompt(words, display_title or "", target_lang or "id",
+                                                            lib_tags if broll_mode == "library" else None))
+                data = _extract_json(raw or "")
+            if not data:
+                hook_line = (clip.get("key_quotes") or [""])[0] if isinstance(clip.get("key_quotes"), list) else ""
+                data = heuristic_moments(words, hook_line)
+                if lib_tags:
+                    from backend.services.broll_library import heuristic_broll
+                    data["broll"] = heuristic_broll(words)
+                logger.info(f"Clip {idx}: AI moments unavailable, using heuristic")
+            hook_on = (getattr(settings, "hook_intro_style", "off") or "off").lower() != "off" and clip.get("hook_intro_text")
+            avoid = float(getattr(settings, "hook_intro_seconds", 2.5) or 2.5) + 0.2 if hook_on else 0.3
+            plan = plan_moments(words, data, duration_sec, avoid_until=avoid)
+            if not want_kw:
+                plan["keywords"] = []
+            if not want_punch:
+                plan["punch"] = []
+            if not want_broll:
+                plan["broll"] = []
+            overlays = []
+            from backend.video.effects import broll_card_png, emoji_png
+            fx_dir = str(TEMP_DIR / "fx")
+            for k in plan["keywords"]:
+                png = emoji_png(k.get("emoji", ""), fx_dir) if k.get("emoji") else None
+                if png:
+                    overlays.append({"png": png, "start": k["start"], "end": k["end"], "x": "(main_w-overlay_w)/2", "y": "905"})
+            if plan["broll"]:
+                from backend.services.broll_library import best_match, resolve
+                used_files: List[str] = []
+                for n_b, b in enumerate(plan["broll"]):
+                    item = None
+                    if broll_mode in ("library", "both"):
+                        item = best_match(b.get("tag") or f"{b.get('phrase', '')} {b.get('prompt', '')}", used_files)
+                    if item:
+                        used_files.append(item["file"])
+                        path = str(resolve(item["file"]))
+                        if item["kind"] == "video":
+                            overlays.append({"video": path, "start": b["start"], "end": b["end"], "x": "(main_w-overlay_w)/2", "y": "230"})
+                        else:
+                            card = broll_card_png(path, fx_dir)
+                            if card:
+                                overlays.append({"png": card, "start": b["start"], "end": b["end"], "x": "(main_w-overlay_w)/2", "y": "230"})
+                        continue
+                    if broll_mode in ("ai", "both"):
+                        from backend.services.comfy_service import generate_image
+                        clip_status["step_detail"] = f"Membuat gambar B-roll AI {n_b + 1}/{len(plan['broll'])} (ComfyUI)..."
+                        img = await asyncio.to_thread(generate_image, b["prompt"])
+                        card = broll_card_png(img, fx_dir) if img else None
+                        if card:
+                            overlays.append({"png": card, "start": b["start"], "end": b["end"], "x": "(main_w-overlay_w)/2", "y": "230"})
+                            continue
+                    b["skip"] = True
+                plan["broll"] = [b for b in plan["broll"] if not b.get("skip")]
+            plan["overlays"] = overlays
+            plan["sfx"] = sfx_events(plan) if want_sfx else []
+            moments_plan = plan
+            logger.info(f"Clip {idx}: moments -> {len(plan['keywords'])} keywords, {len(plan['punch'])} punch, "
+                        f"{len(plan['broll'])} b-roll, {len(plan['sfx'])} sfx")
+
         if subtitles_active or (display_title and settings.title_position != "none" and not skip_ass_title):
             ass_filename = f"{batch_id}_clip_{idx}.ass"
             ass_path = str(TEMP_DIR / ass_filename)
             await asyncio.to_thread(
                 generate_ass_file,
                 words=words if subtitles_active else [],
-                style_preset=settings.caption_style if subtitles_active else "none",
+                style_preset=cap_style if subtitles_active else "none",
                 font_name=settings.caption_font or "Outfit",
                 output_ass_path=ass_path,
                 target_aspect_ratio=settings.aspect_ratio,
@@ -382,6 +493,68 @@ async def render_single_batch_clip(
                 settings.caption_font or "Outfit",
             )
 
+        # Hook intro card: big text at 0:00 for the first seconds (text prepared per clip by the client)
+        hook_style = (getattr(settings, "hook_intro_style", "off") or "off").lower()
+        hook_text = str(clip.get("hook_intro_text") or "").strip()
+        if hook_style != "off" and hook_text:
+            from backend.video.hook_intro import append_hook_to_ass
+            if not ass_path:
+                ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                await asyncio.to_thread(
+                    generate_ass_file,
+                    words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                    output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                    title_text=None, duration_seconds=duration_sec, skip_title=True,
+                )
+            await asyncio.to_thread(
+                append_hook_to_ass, ass_path, hook_text,
+                float(getattr(settings, "hook_intro_seconds", 2.5) or 2.5),
+                settings.title_font or settings.caption_font or "Montserrat",
+            )
+
+        # Series label ("PART 1/3") and end teaser ("PART 2 👉" / "Follow buat part 2 👉")
+        series_i = int(clip.get("series_index") or 0)
+        series_n = int(clip.get("series_total") or 0)
+        want_teaser = bool(getattr(settings, "end_teaser", False)) or (series_n > 1 and series_i < series_n)
+        if series_n > 1 and series_i:
+            from backend.video.finishing import series_tag_ass
+            if not ass_path:
+                ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                await asyncio.to_thread(
+                    generate_ass_file,
+                    words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                    output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                    title_text=None, duration_seconds=duration_sec, skip_title=True,
+                )
+            await asyncio.to_thread(series_tag_ass, ass_path, f"PART {series_i}/{series_n}", 3.0,
+                                    settings.title_font or settings.caption_font or "Montserrat")
+        if want_teaser and duration_sec > 6 and not (series_n > 1 and series_i >= series_n):
+            from backend.video.finishing import teaser_png, teaser_text
+            from backend.video_engine import get_font
+            (TEMP_DIR / "fx").mkdir(parents=True, exist_ok=True)
+            t_text = teaser_text(target_lang or "id", series_i + 1 if (series_n > 1 and series_i) else None)
+            t_png = await asyncio.to_thread(teaser_png, t_text, "👉", str(TEMP_DIR / "fx" / f"teaser_{batch_id}_{idx}.png"),
+                                            get_font, str(TEMP_DIR / "fx"))
+            if t_png:
+                if moments_plan is None:
+                    moments_plan = {"keywords": [], "punch": [], "broll": [], "overlays": [], "sfx": []}
+                moments_plan.setdefault("overlays", []).append({
+                    "png": t_png, "start": round(max(0.0, duration_sec - 2.6), 3), "end": round(duration_sec, 3),
+                    "x": "(main_w-overlay_w)/2", "y": "1180"})
+
+        if moments_plan and moments_plan.get("keywords"):
+            from backend.video.effects import append_keywords_to_ass
+            if not ass_path:
+                ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                await asyncio.to_thread(
+                    generate_ass_file,
+                    words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                    output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                    title_text=None, duration_seconds=duration_sec, skip_title=True,
+                )
+            await asyncio.to_thread(append_keywords_to_ass, ass_path, moments_plan["keywords"],
+                                    settings.title_font or settings.caption_font or "Montserrat")
+
         # 3. Render Final Vertical MP4
         if is_batch_cancelled(batch_id):
             clip_status["status"] = "cancelled"
@@ -401,7 +574,8 @@ async def render_single_batch_clip(
         clip_status["step_progress"] = 10
         clip_status["step_detail"] = "Memproses filtergraph 9:16 & encoding hardware..."
 
-        out_filename = f"clip_{idx+1}_{batch_id}.mp4"
+        variant = re.sub(r"[^A-Za-z0-9]", "", str(clip.get("variant") or ""))[:4]
+        out_filename = f"clip_{idx+1}{('_' + variant) if variant else ''}_{batch_id}.mp4"
         out_path = str(EXPORTS_DIR / out_filename)
 
         def _on_single_clip_progress(frac: float):
@@ -449,6 +623,20 @@ async def render_single_batch_clip(
             keep_segments=keep_segments,
             zoom_windows=zoom_windows,
             zoom_strength=float(getattr(settings, "zoom_strength", 1.12) or 1.12),
+            auto_split=bool(getattr(settings, "auto_split", True)),
+            speaker_colors=bool(getattr(settings, "speaker_colors", True)),
+            speaker_badges=bool(getattr(settings, "speaker_badges", False)),
+            speaker_badge_side=str(getattr(settings, "speaker_badge_side", "left") or "left"),
+            speaker_badge_y=float(getattr(settings, "speaker_badge_y", 15.5) or 15.5),
+            speaker_profiles=getattr(settings, "speaker_profiles", None) or None,
+            moments_plan=moments_plan,
+            effect_sfx=want_sfx,
+            progress_bar=bool(getattr(settings, "progress_bar", False)),
+            handle_text=(getattr(settings, "handle_text", None) or None) if getattr(settings, "handle_enabled", False) else None,
+            handle_size=int(getattr(settings, "handle_size", 44) or 44),
+            handle_opacity=float(getattr(settings, "handle_opacity", 60.0) or 60.0) / 100.0,
+            handle_x_percent=float(getattr(settings, "handle_x", 50.0) if getattr(settings, "handle_x", None) is not None else 50.0),
+            handle_y_percent=float(getattr(settings, "handle_y", 55.0) if getattr(settings, "handle_y", None) is not None else 55.0),
             audio_cleanup=getattr(settings, "audio_cleanup", "off") or "off"
         )
         unregister_batch_process(batch_id)
@@ -475,6 +663,22 @@ async def render_single_batch_clip(
         clip_status["step_detail"] = "Klip berhasil dirender & disimpan!"
         clip_status["download_url"] = f"/api/download-rendered/{out_filename}"
         clip_status["output_path"] = out_path
+
+        # Cover image: the most expressive frame of the render + the title
+        if bool(getattr(settings, "auto_cover", False)):
+            try:
+                from backend.video.finishing import make_cover
+                from backend.video_engine import YUNET_MODEL_PATH, get_font
+                prefer = [a for a, _ in (moments_plan or {}).get("punch", [])]
+                if clip.get("hook_time") is not None:
+                    prefer.append(max(0.0, float(clip["hook_time"]) - start_t))
+                cover_name = out_filename.replace(".mp4", "_cover.jpg")
+                cover = await asyncio.to_thread(make_cover, out_path, str(EXPORTS_DIR / cover_name),
+                                                display_title or "", duration_sec, YUNET_MODEL_PATH, prefer, get_font)
+                if cover:
+                    clip_status["cover_url"] = f"/api/download-rendered/{cover_name}"
+            except Exception as cover_err:
+                logger.warning(f"Cover generation skipped: {cover_err}")
 
     except Exception as e:
         if is_batch_cancelled(batch_id):
@@ -549,6 +753,11 @@ def update_batch_summary_and_zip(batch_id: str, settings: RenderSettingsModel):
                         title_counts[formatted_name] = count + 1
                         arc_name = f"{formatted_name}.mp4" if count == 0 else f"{formatted_name} ({count}).mp4"
                         zipf.write(fpath, arcname=arc_name)
+                        cover_url = c.get("cover_url")
+                        if cover_url:
+                            cpath = EXPORTS_DIR / cover_url.split("/")[-1]
+                            if cpath.exists():
+                                zipf.write(cpath, arcname=arc_name[:-4] + " (cover).jpg")
             batch["zip_url"] = f"/api/download-batch-zip/{batch_id}"
         else:
             batch["zip_url"] = None
@@ -618,7 +827,7 @@ async def render_merged_batch_clips(
             part_filename = f"{batch_id}_part_{i}_raw.mp4"
             p_path = await asyncio.to_thread(
                 download_clip_segment,
-                target_url,
+                str(seg.get("source_url") or target_url),   # compilations mix several source videos
                 s_t,
                 e_t,
                 part_filename,
@@ -655,10 +864,17 @@ async def render_merged_batch_clips(
         else:
             inputs = []
             filter_parts = []
+            norm = []
             for idx_p, p in enumerate(part_paths):
                 inputs.extend(["-i", p])
-                filter_parts.append(f"[{idx_p}:v][{idx_p}:a]")
-            filter_str = f"{''.join(filter_parts)}concat=n={len(part_paths)}:v=1:a=1[v][a]"
+                # Parts can come from different videos: same size, fps and audio format before concat
+                norm.append(
+                    f"[{idx_p}:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+                    f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[nv{idx_p}];"
+                    f"[{idx_p}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[na{idx_p}]"
+                )
+                filter_parts.append(f"[nv{idx_p}][na{idx_p}]")
+            filter_str = ";".join(norm) + f";{''.join(filter_parts)}concat=n={len(part_paths)}:v=1:a=1[v][a]"
             concat_cmd = [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 *inputs,
@@ -697,6 +913,7 @@ async def render_merged_batch_clips(
                 pass
 
         total_duration_sec = 0.0
+        join_times: List[float] = []
         merged_words = []
         subtitles_active = bool(getattr(settings, "subtitles_enabled", True)) and (settings.caption_style != "none")
         for i, seg in enumerate(clips):
@@ -704,10 +921,11 @@ async def render_merged_batch_clips(
             e_t = float(seg.get("end_time", s_t + 30.0))
             seg_dur = max(0.1, e_t - s_t)
             if subtitles_active:
+                foreign = bool(seg.get("source_url")) and str(seg.get("source_url")) != str(target_url)
                 seg_words = await asyncio.to_thread(
                     transcribe_clip_words,
                     part_paths[i],
-                    transcript,
+                    None if foreign else transcript,
                     s_t,
                     e_t,
                     target_lang
@@ -719,9 +937,19 @@ async def render_merged_batch_clips(
                     w_copy["start"] = round(total_duration_sec + max(0.0, w_start), 3)
                     w_copy["end"] = round(max(w_copy["start"] + 0.1, total_duration_sec + max(0.0, w_end)), 3)
                     merged_words.append(w_copy)
+            if i > 0:
+                join_times.append(total_duration_sec)
             total_duration_sec += seg_dur
 
         total_duration_sec = max(1.0, total_duration_sec)
+        if merged_words and getattr(settings, "word_fixes", None):
+            from backend.video.finishing import apply_word_fixes
+            merged_words = apply_word_fixes(merged_words, settings.word_fixes)
+        # Highlight reels / compilations: whoosh on every join
+        merged_plan = None
+        if join_times and (bool(getattr(settings, "transition_whoosh", False)) or bool(getattr(settings, "ai_sfx", False))):
+            merged_plan = {"keywords": [], "punch": [], "broll": [], "overlays": [],
+                           "sfx": [(max(0.0, t - 0.2), "whoosh") for t in join_times]}
 
         display_title = clip_status.get("title") or clip_status.get("base_title") or "Highlight Video"
         skip_ass_title = False
@@ -842,7 +1070,15 @@ async def render_merged_batch_clips(
             crop_x_percent=getattr(settings, "crop_x_percent", None),
             title_x_percent=getattr(settings, "title_x_percent", 50.0),
             progress_callback=_on_compilation_progress,
-            on_process_spawned=lambda p: register_batch_process(batch_id, p)
+            on_process_spawned=lambda p: register_batch_process(batch_id, p),
+            moments_plan=merged_plan,
+            effect_sfx=merged_plan is not None,
+            progress_bar=bool(getattr(settings, "progress_bar", False)),
+            handle_text=(getattr(settings, "handle_text", None) or None) if getattr(settings, "handle_enabled", False) else None,
+            handle_size=int(getattr(settings, "handle_size", 44) or 44),
+            handle_opacity=float(getattr(settings, "handle_opacity", 60.0) or 60.0) / 100.0,
+            handle_x_percent=float(getattr(settings, "handle_x", 50.0) if getattr(settings, "handle_x", None) is not None else 50.0),
+            handle_y_percent=float(getattr(settings, "handle_y", 55.0) if getattr(settings, "handle_y", None) is not None else 55.0),
         )
         unregister_batch_process(batch_id)
 

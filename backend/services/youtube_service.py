@@ -687,6 +687,7 @@ def download_youtube_audio_file(
     with ephemeral_cookies_file(cookies_content) as temp_cookies:
         eff_cookies = temp_cookies or get_effective_cookies_path()
         client_combinations = [
+            ['default'],
             ['android', 'ios', 'web_embedded', 'mweb', 'web'],
             ['android', 'web_embedded', 'ios'],
             ['web_embedded', 'ios'],
@@ -696,9 +697,14 @@ def download_youtube_audio_file(
 
         target_url = f"https://www.youtube.com/watch?v={video_id}"
 
-        for clients in client_combinations:
+        # Pass 1: audio-only streams (a 1-hour talk is ~25 MB at <=96 kbps, plenty for Whisper's 16 kHz input).
+        # Pass 2: the old 360p muxed fallback (~200 MB/hour) for clients that only expose progressive formats.
+        attempts = [(c, 'bestaudio[abr<=96]/bestaudio') for c in client_combinations] + \
+                   [(c, 'bestaudio/best[height<=360]/best') for c in client_combinations[1:3]]
+
+        for clients, fmt in attempts:
             ydl_opts = {
-                'format': 'bestaudio[ext=m4a]/bestaudio/best[height<=360]/best',
+                'format': fmt,
                 'outtmpl': str(target_dir / f"yt_audio_{video_id}.%(ext)s"),
                 'quiet': True,
                 'no_warnings': True,

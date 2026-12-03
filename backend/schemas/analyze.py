@@ -66,6 +66,7 @@ class AnalyzeRequest(BaseModel):
     proxy: Optional[str] = Field(None, description="Optional custom proxy URL")
     cookies: Optional[str] = Field(None, description="Optional user YouTube cookies from browser LocalStorage")
     transcript_language: Optional[str] = Field("id", description="Target transcript language for YouTube auto transcripts: 'id' or 'en'")
+    ai_transcribe: Optional[bool] = Field(False, description="Transcribe YouTube audio with Whisper instead of using YouTube subtitles (better for Indonesian)")
     campaign: Optional[CampaignContext] = Field(None, description="Optional campaign rules (duration range, mandatory hashtags / tags, brief)")
 
 class CustomModelTestRequest(BaseModel):

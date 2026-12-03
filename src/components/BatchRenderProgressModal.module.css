@@ -271,7 +271,7 @@
   text-decoration: none;
   background: var(--gradient-primary);
   border: 1px solid var(--primary);
-  color: #fff;
+  color: var(--text-primary);
   box-shadow: none;
   transition: var(--transition-fast);
 }

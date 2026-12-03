@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import json
 import logging
 import os
@@ -329,6 +330,32 @@ def compact_transcript_for_ai(
 
 
 router = APIRouter(tags=["Analyze"])
+
+
+_TRANSCRIPT_CACHE_DIR = Path(TEMP_DIR) / "transcripts"
+
+
+def _transcribe_youtube_cached(video_id, audio_path, progress, lang, cancel_event=None):
+    """Whisper transcript of a YouTube video, cached per video + language (re-analyses reuse it)."""
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(video_id))
+    cache = _TRANSCRIPT_CACHE_DIR / f"{safe}_{lang or 'auto'}_whisper.json"
+    try:
+        if cache.exists():
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                if progress:
+                    progress("Transcript Cache", f"Using cached AI transcript ({len(data)} lines)", 95)
+                return data
+    except Exception:
+        pass
+    lines = transcribe_local_video_file(audio_path, progress, lang, cancel_event)
+    try:
+        if lines:
+            _TRANSCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(lines, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        logger.warning(f"Could not cache AI transcript: {exc}")
+    return lines
 
 
 @router.get("/api/health")
@@ -817,9 +844,10 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                     "message": "Transcribing video dialogue with Whisper AI..."
                 })
 
+                whisper_cancel = threading.Event()
                 try:
                     task = asyncio.create_task(
-                        asyncio.to_thread(transcribe_local_video_file, uploaded_file_path, whisper_progress, expected_video_lang)
+                        asyncio.to_thread(transcribe_local_video_file, uploaded_file_path, whisper_progress, expected_video_lang, whisper_cancel)
                     )
                     try:
                         while not task.done():
@@ -835,6 +863,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                         transcript_lines = await task
                     finally:
                         if task and not task.done():
+                            whisper_cancel.set()
                             task.cancel()
                         elif task and not task.cancelled():
                             try:
@@ -1050,16 +1079,21 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 elif req_lang == "en":
                     expected_video_lang = "en"
 
+                twitch_cancel = threading.Event()
                 try:
                     w_task = asyncio.create_task(
-                        asyncio.to_thread(transcribe_local_video_file, audio_path, whisper_trans_progress, expected_video_lang)
+                        asyncio.to_thread(transcribe_local_video_file, audio_path, whisper_trans_progress, expected_video_lang, twitch_cancel)
                     )
-                    while not w_task.done():
-                        try:
-                            evt = await asyncio.wait_for(whisper_trans_queue.get(), timeout=0.2)
-                            yield _sse(evt)
-                        except asyncio.TimeoutError:
-                            pass
+                    try:
+                        while not w_task.done():
+                            try:
+                                evt = await asyncio.wait_for(whisper_trans_queue.get(), timeout=0.2)
+                                yield _sse(evt)
+                            except asyncio.TimeoutError:
+                                pass
+                    finally:
+                        if not w_task.done():
+                            twitch_cancel.set()
                     while not whisper_trans_queue.empty():
                         yield _sse(whisper_trans_queue.get_nowait())
 
@@ -1250,6 +1284,10 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 })
 
                 try:
+                    if getattr(request, "ai_transcribe", False):
+                        # User asked for AI transcription (YouTube auto-captions are weak for Indonesian):
+                        # go straight to the Whisper path below, which caches per video + language.
+                        raise Exception("AI transcription requested")
                     task = asyncio.create_task(
                         asyncio.to_thread(fetch_transcript, video_id, request.proxy, progress_callback, request.cookies, expected_video_lang)
                     )
@@ -1320,7 +1358,9 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                             "step_progress": 35,
                             "overall_progress": 56,
                             "stage": "AI Speech Fallback",
-                            "detail": "Direct YouTube subtitles restricted (Bot check / No CC). Downloading audio track & transcribing with Whisper AI...",
+                            "detail": ("AI transcription selected: downloading the audio track & transcribing with Whisper AI (more accurate, takes a few minutes)..."
+                                       if getattr(request, "ai_transcribe", False) else
+                                       "Direct YouTube subtitles restricted (Bot check / No CC). Downloading audio track & transcribing with Whisper AI..."),
                             "message": "Direct subtitles restricted — downloading audio & running Whisper AI..."
                         })
 
@@ -1374,9 +1414,10 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                     "message": detail
                                 })
 
+                            yt_cancel = threading.Event()
                             try:
                                 w_task = asyncio.create_task(
-                                    asyncio.to_thread(transcribe_local_video_file, audio_path, whisper_trans_progress, expected_video_lang)
+                                    asyncio.to_thread(_transcribe_youtube_cached, video_id, audio_path, whisper_trans_progress, expected_video_lang, yt_cancel)
                                 )
                                 try:
                                     while not w_task.done():
@@ -1391,6 +1432,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                     transcript_lines = await w_task
                                 finally:
                                     if w_task and not w_task.done():
+                                        yt_cancel.set()
                                         w_task.cancel()
                                     elif w_task and not w_task.cancelled():
                                         try:

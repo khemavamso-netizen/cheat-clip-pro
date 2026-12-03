@@ -249,3 +249,9 @@ h1[style*="uppercase"], h2[style*="uppercase"], h3[style*="uppercase"], h4[style
 .lq-msg { font-size: 0.7rem; color: #fca5a5; }
 .lq-status { font-size: 0.72rem; color: var(--text-secondary); white-space: nowrap; }
 .lq-clear { width: auto; padding: 0 0.6rem; gap: 0.35rem; font-size: 0.76rem; color: var(--text-muted); }
+
+/* Single-column studio (<=1024px): the preview must scroll with the page, not float over the settings.
+   studio-section.css declares position: sticky after its own media query, so it needs to be re-asserted here. */
+@media (max-width: 1024px) {
+  .studio-preview-pane { position: static !important; }
+}

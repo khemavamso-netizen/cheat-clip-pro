@@ -39,9 +39,15 @@ router = APIRouter(tags=["Render"])
 
 
 @router.post("/api/render-batch")
-async def start_batch_render(request: RenderBatchRequest, background_tasks: BackgroundTasks):
+async def start_batch_render(request: RenderBatchRequest, background_tasks: BackgroundTasks, http_request: Request):
     if not request.clips:
         raise HTTPException(status_code=400, detail="No clips provided for rendering")
+    # Local AI engines (CLI tools on this machine, 9router's auto-detected key) only for requests from this computer
+    engine = getattr(request.settings, "ai_engine", None) if request.settings else None
+    if engine and str(engine.get("api_provider") or "").lower() in ("cli", "ninerouter"):
+        host = http_request.client.host if http_request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            request.settings.ai_engine = None
 
     batch_id = f"batch_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     CANCELLED_BATCH_IDS.discard(batch_id)

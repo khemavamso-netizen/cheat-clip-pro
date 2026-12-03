@@ -101,3 +101,34 @@ const ENGINE_LABELS: Record<AiProvider, string> = {
 export function providerEngineLabel(p: AiProvider): string {
   return ENGINE_LABELS[p] ?? p;
 }
+
+
+/**
+ * The AI engine used by the last analysis (request fields), reused at render time for AI moments
+ * (keywords, punchline zoom, B-roll). Only the local engines (9router / CLI) are remembered across reloads;
+ * API-key engines stay in memory for this session.
+ */
+const ENGINE_KEY = 'cheat_clip_last_ai_engine';
+let lastEngine: Record<string, unknown> | null = (() => {
+  try {
+    const raw = localStorage.getItem(ENGINE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+})();
+
+export function rememberAiEngine(fields: Record<string, unknown>) {
+  lastEngine = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== ''));
+  try {
+    if (fields.api_provider === 'ninerouter' || fields.api_provider === 'cli') {
+      localStorage.setItem(ENGINE_KEY, JSON.stringify(lastEngine));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getAiEngine(): Record<string, unknown> | null {
+  return lastEngine;
+}

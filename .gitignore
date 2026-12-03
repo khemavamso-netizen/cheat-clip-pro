@@ -154,3 +154,11 @@ $RECYCLE.BIN/
 *.key
 *.p12
 *.pfx
+
+# ─── LOCAL MEDIA & DOWNLOADED MODELS ─────────────────────────
+# SFace face-recognition model (38 MB, downloaded locally; speaker identity falls back to clothes colours without it)
+backend/cascades/face_recognition_sface_2021dec.onnx
+# Sound effects synthesised by ffmpeg on first use
+backend/assets/sfx/
+# The user's own B-roll files
+backend/broll_library/

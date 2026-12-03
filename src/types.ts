@@ -175,6 +175,35 @@ export interface RenderSettings {
   punchZoom?: boolean;
   zoomStrength?: number;
   audioCleanup?: AudioCleanupLevel;
+  /** Hook intro card style (text is computed per clip as `hook_intro_text`) and cold open; server renderer. */
+  hookIntroStyle?: 'off' | 'quote' | 'title' | 'teaser' | 'custom';
+  hookIntroSeconds?: number;
+  coldOpen?: boolean;
+  coldOpenSeconds?: number;
+  /** Tidy clip edges (first/last complete word, no shot flash); server renderer, default on. */
+  smartTrim?: boolean;
+  autoSplit?: boolean;
+  speakerColors?: boolean;
+  speakerBadges?: boolean;
+  speakerBadgeSide?: 'left' | 'right';
+  speakerBadgeY?: number;
+  handleEnabled?: boolean;
+  handleText?: string;
+  handleSize?: number;
+  handleOpacity?: number;
+  handleX?: number;
+  handleY?: number;
+  progressBar?: boolean;
+  endTeaser?: boolean;
+  seriesMode?: boolean;
+  autoCover?: boolean;
+  abVariants?: boolean;
+  transitionWhoosh?: boolean;
+  brollSource?: 'library' | 'ai' | 'both';
+  aiKeywords?: boolean;
+  aiPunchZoom?: boolean;
+  aiBroll?: boolean;
+  aiSfx?: boolean;
   selectedClips: ViralClip[];
   // Background Music
   bgmEnabled?: boolean;
@@ -236,6 +265,7 @@ export interface RenderClipStatus {
   elapsed_sec?: number;
   eta_sec?: number;
   download_url?: string;
+  cover_url?: string;
   error_message?: string;
   error?: string;
 }

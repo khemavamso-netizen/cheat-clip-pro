@@ -67,7 +67,7 @@ export function useSourceForm() {
   const [rangeType, setRangeType] = useState<'entire' | 'custom'>('entire');
   const [customRangeStart, setCustomRangeStart] = useState<string>('');
   const [customRangeEnd, setCustomRangeEnd] = useState<string>('');
-  const [subtitlesSource, setSubtitlesSource] = useState<'youtube' | 'manual'>('youtube');
+  const [subtitlesSource, setSubtitlesSource] = useState<'youtube' | 'manual' | 'ai'>('youtube');
   const [manualSubtitlesContent, setManualSubtitlesContent] = useState<string>('');
   const [manualSubtitlesFileName, setManualSubtitlesFileName] = useState<string>('');
   const [transcriptLanguage, setTranscriptLanguage] = useState<'id' | 'en'>(() => {
