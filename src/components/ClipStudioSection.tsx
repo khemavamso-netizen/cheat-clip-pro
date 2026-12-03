@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { 
   AlertTriangle, 
   RefreshCw, 
@@ -31,6 +31,7 @@ import { fetchClipMoments, getCachedMoments, momentsKey, setMomentsBrollSource, 
 import BrollLibraryPanel from './BrollLibraryPanel';
 import StylePresets from './StylePresets';
 import AlgoCheckPanel from './AlgoCheckPanel';
+import PostingCalendar from './PostingCalendar';
 import { toAlgoPlatform } from '../utils/platformAlgo';
 import { applyWordFixes, getWordFixes, removeWordFix, setWordFix } from '../utils/wordFixes';
 import type {
@@ -319,6 +320,8 @@ export interface StudioPreferences {
   handleX?: number;
   handleY?: number;
   progressBar?: boolean;
+  loopEnding?: boolean;
+  firstFrameCover?: boolean;
   endTeaser?: boolean;
   seriesMode?: boolean;
   autoCover?: boolean;
@@ -430,6 +433,8 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   handleX: 50,
   handleY: 55,
   progressBar: false,
+  loopEnding: false,
+  firstFrameCover: false,
   endTeaser: false,
   seriesMode: false,
   autoCover: false,
@@ -484,6 +489,48 @@ function getSavedStudioPreferences(): Partial<StudioPreferences> {
 /** Studio settings sections (each shows a few setting groups; see studio-section.css). */
 export type StudioSection = 'layout' | 'text' | 'effects' | 'audio' | 'brand' | 'export';
 const STUDIO_SECTIONS: StudioSection[] = ['layout', 'text', 'effects', 'audio', 'brand', 'export'];
+
+/**
+ * Undo / redo of the Studio settings. Kept at module level so it survives the Studio remounting (undo works by
+ * writing a snapshot back to the saved preferences and remounting, like style presets). Quick successive
+ * changes (a slider drag) are grouped into one step.
+ */
+const prefsHistory = { past: [] as string[], future: [] as string[], current: '', restoring: false, settleUntil: 0, timer: 0 as number, pending: '' };
+function flushPrefsHistory() {
+  if (!prefsHistory.pending) return;
+  window.clearTimeout(prefsHistory.timer);
+  if (prefsHistory.current && prefsHistory.current !== prefsHistory.pending) {
+    prefsHistory.past = [...prefsHistory.past, prefsHistory.current].slice(-60);
+    prefsHistory.future = [];
+  }
+  prefsHistory.current = prefsHistory.pending;
+  prefsHistory.pending = '';
+  window.dispatchEvent(new Event('cheatclip-prefs-history'));
+}
+function recordPrefs(json: string) {
+  // the first saves after a (re)mount are the Studio settling its derived values, not user changes
+  if (prefsHistory.restoring || !prefsHistory.current) { prefsHistory.restoring = false; prefsHistory.settleUntil = Date.now() + 1500; }
+  if (!prefsHistory.current || Date.now() < prefsHistory.settleUntil) {
+    prefsHistory.current = json;
+    return;
+  }
+  if (json === prefsHistory.current) { prefsHistory.pending = ''; window.clearTimeout(prefsHistory.timer); return; }
+  prefsHistory.pending = json;
+  window.clearTimeout(prefsHistory.timer);
+  prefsHistory.timer = window.setTimeout(flushPrefsHistory, 700);
+}
+function stepPrefsHistory(dir: -1 | 1): boolean {
+  flushPrefsHistory();
+  const from = dir < 0 ? prefsHistory.past : prefsHistory.future;
+  if (!from.length) return false;
+  const target = from[from.length - 1];
+  if (dir < 0) { prefsHistory.past = from.slice(0, -1); prefsHistory.future = [...prefsHistory.future, prefsHistory.current]; }
+  else { prefsHistory.future = from.slice(0, -1); prefsHistory.past = [...prefsHistory.past, prefsHistory.current]; }
+  prefsHistory.current = target;
+  prefsHistory.restoring = true;
+  try { localStorage.setItem(STUDIO_PREFS_KEY, target); } catch { return false; }
+  return true;
+}
 
 /** Second caption style used for the B version of each clip. */
 const AB_ALT_STYLE: Partial<Record<CaptionStyle, CaptionStyle>> = {
@@ -595,6 +642,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [handleX, setHandleX] = useState<number>(() => getSavedStudioPreferences().handleX ?? 50);
   const [handleY, setHandleY] = useState<number>(() => getSavedStudioPreferences().handleY ?? 55);
   const [progressBar, setProgressBar] = useState<boolean>(() => getSavedStudioPreferences().progressBar ?? false);
+  const [loopEnding, setLoopEnding] = useState<boolean>(() => getSavedStudioPreferences().loopEnding ?? false);
+  const [firstFrameCover, setFirstFrameCover] = useState<boolean>(() => getSavedStudioPreferences().firstFrameCover ?? false);
   const [endTeaser, setEndTeaser] = useState<boolean>(() => getSavedStudioPreferences().endTeaser ?? false);
   const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
   const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
@@ -2172,6 +2221,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       handleX,
       handleY,
       progressBar,
+      loopEnding,
+      firstFrameCover,
       endTeaser,
       seriesMode,
       autoCover,
@@ -2215,6 +2266,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setPrefsSig(JSON.stringify(prefs) + '|' + JSON.stringify(getWordFixes()));
     try {
       localStorage.setItem(STUDIO_PREFS_KEY, JSON.stringify(prefs));
+      recordPrefs(JSON.stringify(prefs));
     } catch (e) {
       console.warn('Failed to persist studio preferences to localStorage:', e);
     }
@@ -2252,6 +2304,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     handleX,
     handleY,
     progressBar,
+    loopEnding,
+    firstFrameCover,
     endTeaser,
     seriesMode,
     autoCover,
@@ -2320,6 +2374,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setHandleX(50);
     setHandleY(55);
     setProgressBar(false);
+    setLoopEnding(false);
+    setFirstFrameCover(false);
     setEndTeaser(false);
     setSeriesMode(false);
     setAutoCover(false);
@@ -2502,6 +2558,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       handleX,
       handleY,
       progressBar,
+      loopEnding,
+      firstFrameCover,
       endTeaser: endTeaser || seriesOn,
       seriesMode: seriesOn,
       autoCover,
@@ -2565,6 +2623,17 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     onAutoLaunchHandled?.();
   }, [autoLaunchToken, autoLaunchSafeZone, autoLaunchOverrides, selectedClips, markedClips, isRendering, onAutoLaunchHandled]);
 
+  const [historyTick, setHistoryTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setHistoryTick((n) => n + 1);
+    window.addEventListener('cheatclip-prefs-history', bump);
+    return () => window.removeEventListener('cheatclip-prefs-history', bump);
+  }, []);
+  const undoStudio = useCallback(() => { if (stepPrefsHistory(-1)) onRequestRemount?.(); }, [onRequestRemount]);
+  const redoStudio = useCallback(() => { if (stepPrefsHistory(1)) onRequestRemount?.(); }, [onRequestRemount]);
+  const undoRef = useRef({ undoStudio, redoStudio });
+  useEffect(() => { undoRef.current = { undoStudio, redoStudio }; });
+
   // Keyboard: 1-6 switch Studio section, Cmd/Ctrl+Enter starts the render (only while the Studio is on screen)
   const studioPaneRef = useRef<HTMLDivElement | null>(null);
   const canLaunchRef = useRef(false);
@@ -2576,6 +2645,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         if (canLaunchRef.current) { e.preventDefault(); handleLaunchRef.current(); }
+        return;
+      }
+      if ((e.key === 'z' || e.key === 'Z') && (e.metaKey || e.ctrlKey) && !typing) {
+        e.preventDefault();
+        if (e.shiftKey) undoRef.current.redoStudio(); else undoRef.current.undoStudio();
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -2664,6 +2738,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             <span>{t.studio.resetToDefaults || 'RESET TO DEFAULTS'}</span>
           </button>
           <StylePresets prefsKey={STUDIO_PREFS_KEY} labels={t.studio.stylePresets} onApplied={() => onRequestRemount?.()} />
+          <span className="studio-undo" data-tick={historyTick}>
+            <button type="button" className="style-presets-btn" onClick={undoStudio} disabled={!prefsHistory.past.length && !prefsHistory.pending} title={t.studio.undo}>↶</button>
+            <button type="button" className="style-presets-btn" onClick={redoStudio} disabled={!prefsHistory.future.length} title={t.studio.redo}>↷</button>
+          </span>
 
           {/* Clip preview switcher */}
           {allClips.length > 1 && (
@@ -3232,6 +3310,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             </div>
             <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
               <button type="button" className={`pill-btn ${progressBar ? 'active' : ''}`} onClick={() => setProgressBar(v => !v)} title={t.studio.progressBarHint}>{t.studio.progressBar}</button>
+              <button type="button" className={`pill-btn ${loopEnding ? 'active' : ''}`} onClick={() => setLoopEnding(v => !v)} title={t.studio.loopEndingHint}>{t.studio.loopEnding}</button>
+              <button type="button" className={`pill-btn ${firstFrameCover ? 'active' : ''}`} onClick={() => setFirstFrameCover(v => !v)} title={t.studio.firstFrameCoverHint}>{t.studio.firstFrameCover}</button>
               <button type="button" className={`pill-btn ${endTeaser ? 'active' : ''}`} onClick={() => setEndTeaser(v => !v)} title={t.studio.endTeaserHint}>{t.studio.endTeaser}</button>
               <button type="button" className={`pill-btn ${seriesMode ? 'active' : ''}`} onClick={() => setSeriesMode(v => !v)} title={t.studio.seriesModeHint}>{t.studio.seriesMode}</button>
               <button type="button" className={`pill-btn ${autoCover ? 'active' : ''}`} onClick={() => setAutoCover(v => !v)} title={t.studio.autoCoverHint}>{t.studio.autoCover}</button>
@@ -5180,7 +5260,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               initialPlatform={toAlgoPlatform(postPlatform)}
               input={{
                 aspectRatio, backgroundStyle, streamerPreset, safeZone, captionStyle, hookIntroStyle, coldOpen, smartTrim,
-                removePauses, aiKeywords, aiPunchZoom, aiBroll, aiSfx, punchZoom, speakerBadges, progressBar, varyTemplates,
+                removePauses, aiKeywords, aiPunchZoom, aiBroll, aiSfx, punchZoom, speakerBadges, progressBar, varyTemplates, loopEnding, firstFrameCover,
                 normalizeLoudness, originalAudioVolume, watermarkEnabled,
                 durations: selectedClips.map((c) => c.end_time - c.start_time),
               }}
@@ -6580,6 +6660,22 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 </div>
               )}
 
+              <PostingCalendar
+                labels={t.studio.postingCalendar}
+                lang={language === 'en' ? 'en' : 'id'}
+                clips={(batchProgress?.clips || []).filter((c) => c.status === 'completed' && c.download_url)
+                  .map((c) => ({ title: (c.base_title || c.title || '').trim(), file: c.download_url }))}
+                onPosted={(sp) => {
+                  const src = selectedClips.find((sc) => sp.title.includes((sc.title_suggestion || sc.title || '').slice(0, 30)));
+                  for (const pl of sp.platforms) {
+                    markPosted(sp.title, sp.file, pl, getActivePreset(), {
+                      captionStyle, hookIntro: hookIntroStyle, layout: streamerPreset === 'none' ? aspectRatio : streamerPreset,
+                      durationSec: src ? Math.round(src.end_time - src.start_time) : undefined,
+                      aiEffects: aiKeywords || aiPunchZoom || aiBroll || aiSfx,
+                    });
+                  }
+                }}
+              />
               <PostTracker labels={t.studio.postTracker} lang={language === 'en' ? 'en' : 'id'} />
             </div>
           </div>

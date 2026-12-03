@@ -201,6 +201,8 @@ export interface RenderSettings {
   handleX?: number;
   handleY?: number;
   progressBar?: boolean;
+  loopEnding?: boolean;
+  firstFrameCover?: boolean;
   endTeaser?: boolean;
   seriesMode?: boolean;
   autoCover?: boolean;

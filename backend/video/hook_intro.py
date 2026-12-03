@@ -39,7 +39,7 @@ def wrap_hook_text(text: str, max_chars: int = 15, max_lines: int = 3) -> List[s
 
 
 def append_hook_to_ass(ass_path: str, text: str, seconds: float = 2.5, font_name: str = "Montserrat",
-                       canvas_h: int = 1920, y_percent: float = 58.0) -> bool:
+                       canvas_h: int = 1920, y_percent: float = 58.0, pop: bool = True) -> bool:
     """Adds the hook card (style + one Dialogue line) to an existing .ass file. False when text is empty."""
     lines = wrap_hook_text(text)
     if not lines:
@@ -57,6 +57,8 @@ def append_hook_to_ass(ass_path: str, text: str, seconds: float = 2.5, font_name
         content = content.replace("\n[Events]", "\n" + style + "\n[Events]", 1)
     body = "\\N".join(lines)
     anim = "{\\an5\\pos(540," + str(y) + ")\\fad(0,220)\\fscx70\\fscy70\\t(0,160,\\fscx108\\fscy108)\\t(160,260,\\fscx100\\fscy100)}"
+    if not pop:   # "first frame = cover": fully readable on frame 0 (feeds show the first frame)
+        anim = "{\\an5\\pos(540," + str(y) + ")\\fad(0,220)}"
     event = f"Dialogue: 9,{_ass_ts(0)},{_ass_ts(dur)},HookStyle,,0,0,0,,{anim}{body}\n"
     if not content.endswith("\n"):
         content += "\n"

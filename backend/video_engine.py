@@ -1988,8 +1988,10 @@ def clean_caption_text(text: str) -> str:
     """
     if not text:
         return ""
+    # 0. Censored words ("t****", from the profanity filter) are kept: stars swapped for a placeholder
+    t = re.sub(r'\b(\w)(\*{2,})', lambda m: m.group(1) + 'qcensorq' * len(m.group(2)), text)
     # 1. Remove bracketed, parenthesized, or asterisk tags (e.g. [LAUGHTER], (music), *cheering*)
-    t = re.sub(r'\[.*?\]|\(.*?\)|[\*].*?[\*]', ' ', text)
+    t = re.sub(r'\[.*?\]|\(.*?\)|[\*].*?[\*]', ' ', t)
     # 2. Remove common unbracketed sound tags
     t = re.sub(r'\b(laughter|applause|music|cheering|snickering|giggle|cough)\b', ' ', t, flags=re.IGNORECASE)
     # 3. Strip leading and trailing ellipses / periods (e.g. "...Stroavirus..." -> "Stroavirus")
@@ -1999,7 +2001,7 @@ def clean_caption_text(text: str) -> str:
     # Note: in Python regex \w includes '_', so we explicitly eliminate '_'
     t = re.sub(r'[^\w\s.,%&$?]|_', '', t)
     # 5. Collapse multiple spaces and trim
-    t = re.sub(r'\s+', ' ', t).strip()
+    t = re.sub(r'\s+', ' ', t).strip().replace('qcensorq', '*')
     # If the string consists purely of punctuation, clear it
     if re.fullmatch(r'[\.\,\%\&\$\? ]+', t):
         return ""

@@ -58,3 +58,14 @@ class TestTranslation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLyricsInsertOrder(unittest.TestCase):
+    def test_inserted_words_stay_before_next_word(self):
+        words = [{"word": w, "start": s, "end": e} for w, s, e in
+                 [("dibuka", 7.84, 8.3), ("itu", 10.34, 10.42), ("bisa", 10.44, 10.8), ("membuat", 10.88, 11.4)]]
+        out = align_lyrics(words, "dibuka ya kan itu tuh apa namanya bisa membuat")
+        by_time = [w["word"] for w in sorted(out, key=lambda w: w["start"])]
+        self.assertEqual(by_time, ["dibuka", "ya", "kan", "itu", "tuh", "apa", "namanya", "bisa", "membuat"])
+        self.assertTrue(all(out[i]["start"] <= out[i + 1]["start"] for i in range(len(out) - 1)))
+

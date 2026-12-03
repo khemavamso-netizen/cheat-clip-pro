@@ -95,6 +95,8 @@ class RenderSettingsModel(BaseModel):
     duck_music: bool = True            # background music dips while someone talks
     # Finishing
     progress_bar: bool = False         # thin bar at the top filling over the clip
+    loop_ending: bool = False          # last 0.4 s cross-fades into the first frame: seamless replay
+    first_frame_cover: bool = False    # frame 0 shows readable text (hook card without pop, or the title)
     end_teaser: bool = False           # "Follow buat part 2 👉" card in the last seconds (series: "PART n+1")
     auto_cover: bool = False           # cover JPG per clip (expressive frame + title)
     transition_whoosh: bool = False    # whoosh on every join of a merged highlight / compilation

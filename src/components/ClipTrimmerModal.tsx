@@ -705,6 +705,30 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, togglePlay, seekToTime, minTimelineStart, maxTimelineEnd]);
 
+  // Drop-off risks from the waveform: long quiet stretches inside the clip and silence at its start
+  const quietRuns = useMemo(() => {
+    if (!peaks?.length) return [] as { start: number; end: number }[];
+    const per = (maxTimelineEnd - minTimelineStart) / peaks.length;
+    const runs: { start: number; end: number }[] = [];
+    let i = 0;
+    while (i < peaks.length) {
+      if (peaks[i] < 0.12) {
+        let j = i;
+        while (j < peaks.length && peaks[j] < 0.12) j++;
+        const st = minTimelineStart + i * per;
+        const en = minTimelineStart + j * per;
+        if (en - st >= 1.2) runs.push({ start: st, end: en });
+        i = j;
+      } else i++;
+    }
+    return runs;
+  }, [peaks, minTimelineStart, maxTimelineEnd]);
+  const insideQuiet = quietRuns
+    .map((r) => ({ start: Math.max(r.start, adjustedStart), end: Math.min(r.end, adjustedEnd) }))
+    .filter((r) => r.end - r.start >= 1.2);
+  const leadQuiet = insideQuiet.find((r) => r.start <= adjustedStart + 0.3);
+  const midQuiet = insideQuiet.filter((r) => r !== leadQuiet);
+
   // Context metrics
   const frontAdded = Math.max(0, Math.round(origStart - adjustedStart));
   const endAdded = Math.max(0, Math.round(adjustedEnd - origEnd));
@@ -1254,6 +1278,10 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   })}
                 </svg>
               )}
+              {insideQuiet.map((r) => (
+                <div key={r.start} className="trim-dropoff" title={t.trimmer.dropoffZone((r.end - r.start).toFixed(1))}
+                  style={{ left: `${timeToPct(r.start)}%`, width: `${timeToPct(r.end) - timeToPct(r.start)}%` }} />
+              ))}
               {/* Background Zones */}
               {/* 1. Intro Context Zone (Left) - Clean flat tint, NO diagonal stripes */}
               <div
@@ -1468,6 +1496,22 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                 }} />
               </div>
             </div>
+
+            {(leadQuiet || midQuiet.length > 0) && (
+              <div className="trim-dropoff-note">
+                {leadQuiet && (
+                  <span>
+                    ⚠ {t.trimmer.dropoffLead((leadQuiet.end - adjustedStart).toFixed(1))}
+                    <button type="button" disabled={isDownloading} onClick={() => {
+                      const next = Math.min(adjustedEnd - 3, leadQuiet.end - 0.15);
+                      setAdjustedStart(next);
+                      seekToTime(next, false);
+                    }}>{t.trimmer.dropoffTrim}</button>
+                  </span>
+                )}
+                {midQuiet.length > 0 && <span>⚠ {t.trimmer.dropoffMid(midQuiet.length)}</span>}
+              </div>
+            )}
 
             {/* Stepper Buttons and Manual Inputs Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginTop: '0.2rem' }}>

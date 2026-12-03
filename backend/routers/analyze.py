@@ -1741,6 +1741,21 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
 
         transcript_text = "\n".join(transcript_dump)
 
+        # Laughter / applause / outbursts / loud bursts: a hint for which moments landed with the audience
+        reactions_instruction = ""
+        try:
+            from backend.video.reactions import detect_reactions, reactions_prompt
+            reaction_source = str(uploaded_file_path) if uploaded_file_path else (canonical_url if str(canonical_url or "").startswith("http") else None)
+            reactions = await asyncio.wait_for(asyncio.to_thread(
+                detect_reactions, enriched_transcript, reaction_source,
+                # audio is read from 0 up to the last transcript line (also right for a custom time range)
+                max((float(l.get("end") or l.get("start") or 0) for l in enriched_transcript), default=0.0)), timeout=90)
+            reactions_instruction = reactions_prompt(reactions)
+            if reactions:
+                logger.info(f"Reaction moments: {len(reactions)}")
+        except Exception as e:
+            logger.info(f"Reaction detection skipped: {e}")
+
         is_auto_duration = str(request.duration).lower() == "auto"
         if is_auto_duration:
             dur_range = "Auto dynamic length (~20s to ~90s max)"
@@ -1834,6 +1849,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             f"{clip_count_instruction}\n\n"
             f"{focus_instruction}"
             f"{campaign_instruction}"
+            f"{reactions_instruction}"
             f"CLIP LABELS & HOOK PLACEMENT (short-form formats that perform on TikTok, Reels and Shorts):\n"
             f"- `hook_type` = how the clip opens in its first ~2 seconds. Use exactly one of: "
             f"outcome_first (the result, transformation or a striking number is shown or said right away), "

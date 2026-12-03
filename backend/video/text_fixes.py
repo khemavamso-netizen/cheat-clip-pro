@@ -92,10 +92,16 @@ def align_lyrics(words: Sequence[Dict[str, Any]], lyrics: str) -> List[Dict[str,
                 out.append({"word": tok_slice[j1 + k], "start": round(st + k * step, 3), "end": round(st + (k + 1) * step - 0.02, 3)})
         elif tag == "insert":
             # lyric words Whisper missed: squeeze them into the gap before the next word
+            # (they must end before the next word, or sorting by time would scramble the order)
+            n = j2 - j1
             prev_end = float(out[-1]["end"]) if out else float(words[0]["start"])
-            nxt = float(words[i1]["start"]) if i1 < len(words) else prev_end + 0.3 * (j2 - j1)
-            span = max(0.12 * (j2 - j1), nxt - prev_end)
-            step = span / (j2 - j1)
+            nxt = float(words[i1]["start"]) if i1 < len(words) else prev_end + 0.3 * n
+            if out and nxt - prev_end < 0.12 * n:
+                # gap too small: shorten the previous word to make room
+                prev_end = max(float(out[-1]["start"]) + 0.08, min(prev_end, nxt - 0.12 * n))
+                out[-1] = {**out[-1], "end": round(prev_end, 3)}
+            span = max(0.0, nxt - prev_end)
+            step = span / n
             for k in range(j2 - j1):
                 st = prev_end + k * step
                 out.append({"word": tok_slice[j1 + k], "start": round(st, 3), "end": round(st + step - 0.02, 3)})

@@ -530,6 +530,12 @@ async def render_single_batch_clip(
         # Hook intro card: big text at 0:00 for the first seconds (text prepared per clip by the client)
         hook_style = (getattr(settings, "hook_intro_style", "off") or "off").lower()
         hook_text = str(clip.get("hook_intro_text") or "").strip()
+        cover_frame = bool(getattr(settings, "first_frame_cover", False))
+        hook_secs = float(getattr(settings, "hook_intro_seconds", 2.5) or 2.5)
+        if cover_frame and not (hook_style != "off" and hook_text):
+            # no hook card: the clip title, big, for the first 1.2 s
+            hook_text = str(display_title or clip.get("title_suggestion") or clip.get("title") or "").strip()
+            hook_style, hook_secs = "title", 1.2
         if hook_style != "off" and hook_text:
             from backend.video.hook_intro import append_hook_to_ass
             if not ass_path:
@@ -541,9 +547,8 @@ async def render_single_batch_clip(
                     title_text=None, duration_seconds=duration_sec, skip_title=True,
                 )
             await asyncio.to_thread(
-                append_hook_to_ass, ass_path, hook_text,
-                float(getattr(settings, "hook_intro_seconds", 2.5) or 2.5),
-                settings.title_font or settings.caption_font or "Montserrat",
+                append_hook_to_ass, ass_path, hook_text, hook_secs,
+                settings.title_font or settings.caption_font or "Montserrat", 1920, 58.0, not cover_frame,
             )
 
         # Series label ("PART 1/3") and end teaser ("PART 2 👉" / "Follow buat part 2 👉")
@@ -701,6 +706,15 @@ async def render_single_batch_clip(
         clip_status["step_detail"] = "Klip berhasil dirender & disimpan!"
         clip_status["download_url"] = f"/api/download-rendered/{out_filename}"
         clip_status["output_path"] = out_path
+
+        # Seamless loop: the end cross-fades into the first frame (before fingerprint / cover)
+        if bool(getattr(settings, "loop_ending", False)):
+            try:
+                from backend.video.loop_end import apply_loop_ending
+                if await asyncio.to_thread(apply_loop_ending, out_path, float(duration_sec)):
+                    logger.info(f"Clip {idx}: loop ending applied")
+            except Exception as loop_err:
+                logger.warning(f"Loop ending skipped: {loop_err}")
 
         # Uniqueness guard + edit proof (clipping marketplaces reject near-identical clips and may ask
         # for editing history)

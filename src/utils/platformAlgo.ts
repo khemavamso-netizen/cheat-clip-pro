@@ -34,12 +34,14 @@ export interface AlgoInput {
   normalizeLoudness: boolean;
   originalAudioVolume: number;
   watermarkEnabled: boolean;
+  loopEnding: boolean;
+  firstFrameCover: boolean;
   durations: number[];
 }
 
 export type CheckId =
   | 'hook' | 'deadAir' | 'fullFrame' | 'captions' | 'safeZone' | 'length' | 'rewards'
-  | 'original' | 'variety' | 'audio' | 'watermark';
+  | 'original' | 'variety' | 'audio' | 'watermark' | 'loop' | 'firstFrame';
 
 export interface AlgoCheck { id: CheckId; ok: boolean; weight: number; detail?: string }
 
@@ -78,6 +80,10 @@ export function checkAlgorithm(platform: AlgoPlatform, s: AlgoInput): { score: n
     { id: 'original', ok: tf >= (platform === 'tiktok' ? 2 : 3), weight: platform === 'tiktok' ? 2 : 3, detail: String(tf) },
     { id: 'variety', ok: durs.length <= 2 || s.varyTemplates, weight: platform === 'shorts' ? 2 : 1 },
     { id: 'audio', ok: s.originalAudioVolume > 0 && s.normalizeLoudness, weight: 1 },
+    // short clips get replayed: a seamless loop turns replays into watch time
+    { id: 'loop', ok: s.loopEnding || (durs.length > 0 && Math.min(...durs) > 45), weight: 1 },
+    // Shorts and Reels feeds show the first frame before it plays
+    { id: 'firstFrame', ok: s.firstFrameCover, weight: platform === 'tiktok' ? 0 : 1 },
   ];
   if (platform === 'tiktok') checks.push({ id: 'rewards', ok: durs.length > 0 && durs.every((d) => d > 61), weight: 0 });
   if (platform === 'reels') checks.push({ id: 'watermark', ok: !s.watermarkEnabled, weight: 0 });
@@ -100,5 +106,7 @@ export function recommendedPatch(platform: AlgoPlatform, s: AlgoInput): Record<s
   if (transformCount(s) < 3) { patch.aiKeywords = true; patch.aiPunchZoom = true; }
   if (s.durations.length > 2) patch.varyTemplates = true;
   if (!s.normalizeLoudness) patch.normalizeLoudness = true;
+  if (!s.loopEnding && s.durations.some((d) => d <= 45)) patch.loopEnding = true;
+  if (!s.firstFrameCover && platform !== 'tiktok') patch.firstFrameCover = true;
   return patch;
 }
