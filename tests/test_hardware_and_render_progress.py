@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 from backend.video_engine import (
+    check_encoder_support,
     detect_hardware_support,
     resolve_encoder,
     _run_ffmpeg_command_with_progress,
@@ -14,6 +15,7 @@ from backend.video_engine import (
 
 
 class TestHardwareAndRenderProgress(unittest.TestCase):
+    @unittest.skipUnless(check_encoder_support("h264_nvenc"), "needs an NVIDIA GPU with NVENC")
     def test_detect_hardware_support(self):
         support = detect_hardware_support()
         self.assertIn("nvenc", support)
@@ -27,11 +29,23 @@ class TestHardwareAndRenderProgress(unittest.TestCase):
         self.assertEqual(support["recommended"], "nvenc")
         self.assertIn("3060", support["gpu_name"])
 
+    @unittest.skipUnless(check_encoder_support("h264_nvenc"), "needs an NVIDIA GPU with NVENC")
     def test_resolve_encoder_auto(self):
         codec, args = resolve_encoder("auto")
         self.assertEqual(codec, "h264_nvenc")
         self.assertIn("h264_nvenc", args)
 
+    @unittest.skipUnless(sys.platform == "darwin" and check_encoder_support("h264_videotoolbox"), "needs macOS VideoToolbox")
+    def test_videotoolbox_is_used_on_mac(self):
+        support = detect_hardware_support()
+        self.assertTrue(support["videotoolbox"])
+        if not support["nvenc"] and not support["amf"] and not support["qsv"]:
+            self.assertEqual(support["recommended"], "videotoolbox")
+            for sel in ["auto", None, "client_gpu", "browser_wasm", "videotoolbox"]:
+                self.assertEqual(resolve_encoder(sel)[0], "h264_videotoolbox", sel)
+        self.assertEqual(resolve_encoder("cpu")[0], "libx264")
+
+    @unittest.skipUnless(check_encoder_support("h264_nvenc"), "needs an NVIDIA GPU with NVENC")
     def test_resolve_encoder_never_defaults_to_cpu_when_gpu_available(self):
         # Auto, None, client_gpu must all route to NVENC, never falling back to server CPU
         for sel in ["auto", None, "client_gpu", "browser_wasm", "nvenc"]:

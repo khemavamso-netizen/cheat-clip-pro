@@ -63,9 +63,9 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
   const { t } = useLanguage();
 
   const isDirectVideo = Boolean(
-    sourceType === 'gdrive' ||
+    (sourceType === 'gdrive' || sourceType === 'tiktok' || sourceType === 'instagram') ||
     sourceType === 'upload' ||
-    videoId?.startsWith('gdrive_') ||
+    /^(gdrive|tiktok|ig)_/.test(videoId ?? '') ||
     videoId?.startsWith('upload_') ||
     videoUrl?.startsWith('/api/video/') ||
     videoUrl?.startsWith('blob:')
@@ -717,7 +717,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
             <div>
               <div className="trimmer-title-row">
                 <h2 className="trimmer-title">
-                  <span style={{ color: 'var(--primary)' }}>&gt;_</span> {t.trimmer.modalTitle}
+                  {t.trimmer.modalTitle}
                 </h2>
                 <span className="trimmer-limit-pill">
                   ±2 MIN CONTEXT LIMIT
@@ -995,7 +995,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                     style={{ background: 'rgba(250, 204, 21, 0.15)', border: '1px solid #facc15', color: '#facc15', borderRadius: 'var(--radius)', padding: '0.25rem 0.5rem', cursor: 'pointer', fontSize: '0.7rem', fontWeight: 700, fontFamily: 'var(--font-mono)' }}
                     title={t.trimmer.jumpToAiStart}
                   >
-                    [*] AI START
+                    AI start
                   </button>
                   <button
                     type="button"
@@ -1003,7 +1003,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                     style={{ background: 'rgba(250, 204, 21, 0.15)', border: '1px solid #facc15', color: '#facc15', borderRadius: 'var(--radius)', padding: '0.25rem 0.5rem', cursor: 'pointer', fontSize: '0.7rem', fontWeight: 700, fontFamily: 'var(--font-mono)' }}
                     title={t.trimmer.jumpToAiEnd}
                   >
-                    AI END [*]
+                    AI end
                   </button>
                   <button
                     type="button"
@@ -1044,7 +1044,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', fontFamily: 'var(--font-mono)' }}>
                     {t.trimmer.adjustedDuration}
                   </span>
-                  <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--primary)', fontFamily: 'var(--font-mono)', marginTop: '0.15rem', textShadow: '0 0 10px rgba(var(--primary-rgb), 0.35)' }}>
+                  <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--primary)', fontFamily: 'var(--font-mono)', marginTop: '0.15rem', textShadow: 'none' }}>
                     {formatSeconds(adjustedDuration)}
                   </div>
                   <span style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.5)', fontFamily: 'var(--font-mono)' }}>
@@ -1251,7 +1251,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   whiteSpace: 'nowrap',
                   pointerEvents: 'none'
                 }}>
-                  [ AI PICK: {origDuration}S ]
+                  AI pick: {origDuration}s
                 </span>
               </div>
 
@@ -1281,7 +1281,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   background: 'rgba(var(--primary-rgb), 0.15)',
                   borderTop: '2px solid var(--primary)',
                   borderBottom: '2px solid var(--primary)',
-                  boxShadow: '0 0 15px rgba(var(--primary-rgb), 0.3)',
+                  boxShadow: 'none',
                   cursor: isDownloading ? 'not-allowed' : 'grab',
                   zIndex: 3,
                   borderRadius: 'var(--radius)',
@@ -1305,7 +1305,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   border: '1px solid #ffffff',
                   cursor: isDownloading ? 'not-allowed' : 'ew-resize',
                   zIndex: 10,
-                  boxShadow: '0 0 12px rgba(0, 255, 255, 0.7)',
+                  boxShadow: 'none',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1349,7 +1349,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   border: '1px solid #ffffff',
                   cursor: isDownloading ? 'not-allowed' : 'ew-resize',
                   zIndex: 10,
-                  boxShadow: '0 0 12px rgba(var(--primary-rgb), 0.7)',
+                  boxShadow: 'none',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1405,7 +1405,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   background: '#ff1e27',
                   borderRadius: 'var(--radius)',
                   border: '1px solid #ffffff',
-                  boxShadow: '0 0 12px #ff1e27',
+                  boxShadow: 'none',
                   flexShrink: 0,
                   transform: 'rotate(45deg)',
                   pointerEvents: 'none'
@@ -1415,7 +1415,7 @@ export const ClipTrimmerModal: React.FC<ClipTrimmerModalProps> = ({
                   width: '2px',
                   flex: 1,
                   background: '#ff1e27',
-                  boxShadow: '0 0 8px #ff1e27',
+                  boxShadow: 'none',
                   pointerEvents: 'none'
                 }} />
               </div>

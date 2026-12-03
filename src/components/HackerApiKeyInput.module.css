@@ -10,13 +10,13 @@
   width: 100%;
   background: var(--bg-main);
   border: 1px solid rgba(var(--primary-rgb), 0.35);
-  box-shadow: 0 0 8px rgba(var(--primary-rgb), 0.15);
+  box-shadow: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .hasError {
   border-color: var(--accent-red);
-  box-shadow: 0 0 8px var(--accent-red-glow);
+  box-shadow: none;
 }
 
 .prefix {
@@ -71,7 +71,7 @@
   font-size: 0.85rem;
   letter-spacing: 0.08em;
   color: var(--primary);
-  text-shadow: 0 0 6px var(--primary-glow);
+  text-shadow: none;
   pointer-events: none;
   z-index: 1;
   white-space: nowrap;

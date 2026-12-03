@@ -1,4 +1,4 @@
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 from pydantic import BaseModel, Field
 
 class ViralClip(BaseModel):
@@ -13,7 +13,8 @@ class ViralClip(BaseModel):
     caption_suggestion: str = Field(default="", description="Engaging social media caption suggestion attributing quotes or insights to the speaker.")
     hashtag_suggestion: str = Field(default="", description="Relevant hashtags suggestion (e.g. #hashtag1 #hashtag2)")
     hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
-    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight.")
+    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight, montage.")
+    segments: List[Dict[str, float]] = Field(default_factory=list, description="Only for montage (gap) clips: 2-4 non-consecutive {start, end} ranges in absolute source seconds.")
 
 class ViralClipGemini(BaseModel):
     title: str = Field(description="Catchy clip title, max 8 words, in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English is English, Indonesian is Indonesian, Spanish is Spanish). NEVER use first-person pronouns ('I', 'me', 'my', 'myself', 'aku', 'saya'). Attribute to the person speaking by name, host/guest title, or use third-person objective framing so it does not look like the user's opinion.")
@@ -26,11 +27,22 @@ class ViralClipGemini(BaseModel):
     caption_suggestion: str = Field(default="", description="Engaging social media caption suggestion written in the EXACT SAME LANGUAGE as the video transcript (DO NOT translate to any other language), attributing insights or story to the speaker.")
     hashtag_suggestion: str = Field(default="", description="Relevant hashtags suggestion in the SAME LANGUAGE as the video transcript (e.g. #hashtag1 #hashtag2)")
     hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
-    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight.")
+    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight, montage.")
+    segments: List[Dict[str, float]] = Field(default_factory=list, description="Only for montage (gap) clips: 2-4 non-consecutive {start, end} ranges in absolute source seconds.")
 
 class VideoAnalysis(BaseModel):
     summary: str = Field(description="1-2 sentence video summary in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English stays English, Indonesian stays Indonesian, Spanish stays Spanish), followed by 2-4 relevant hashtags")
     clips: List[ViralClipGemini] = Field(description="List of viral clip candidates, sorted by virality_score desc")
+
+class CampaignContext(BaseModel):
+    """Rules of a paid clipping campaign (e.g. a Clippo brief). All fields optional."""
+    name: Optional[str] = Field(None, max_length=120)
+    brief: Optional[str] = Field(None, max_length=3000, description="Free-text brief; used as content guidance for the AI analyzer")
+    min_duration: Optional[float] = Field(None, ge=0, le=600)
+    max_duration: Optional[float] = Field(None, ge=0, le=600)
+    hashtags: List[str] = Field(default_factory=list)
+    tag_accounts: List[str] = Field(default_factory=list)
+
 
 class AnalyzeRequest(BaseModel):
     url: str = Field(..., description="YouTube video URL")
@@ -54,6 +66,7 @@ class AnalyzeRequest(BaseModel):
     proxy: Optional[str] = Field(None, description="Optional custom proxy URL")
     cookies: Optional[str] = Field(None, description="Optional user YouTube cookies from browser LocalStorage")
     transcript_language: Optional[str] = Field("id", description="Target transcript language for YouTube auto transcripts: 'id' or 'en'")
+    campaign: Optional[CampaignContext] = Field(None, description="Optional campaign rules (duration range, mandatory hashtags / tags, brief)")
 
 class CustomModelTestRequest(BaseModel):
     base_url: str = Field(..., description="Base URL of the OpenAI-compatible endpoint (e.g. 'http://localhost:5000/v1')")

@@ -27,6 +27,9 @@ export interface ClipStudioTabProps {
   allowAppUpdates: boolean;
   onOpenCookiesModal: () => void;
   onBackToClips: () => void;
+  autoLaunchToken?: number;
+  autoLaunchSafeZone?: 'tiktok' | 'reels' | 'universal';
+  onAutoLaunchHandled?: () => void;
 }
 
 export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
@@ -50,6 +53,9 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
   allowAppUpdates,
   onOpenCookiesModal,
   onBackToClips,
+  autoLaunchToken,
+  autoLaunchSafeZone,
+  onAutoLaunchHandled,
 }) => {
   if (!result) return null;
 
@@ -63,7 +69,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
             textAlign: 'center',
             background: 'linear-gradient(180deg, rgba(20, 15, 30, 0.95), rgba(10, 8, 16, 0.98))',
             border: '1.5px solid rgba(217, 70, 239, 0.4)',
-            boxShadow: '0 0 30px rgba(217, 70, 239, 0.2)',
+            boxShadow: 'none',
             maxWidth: '680px',
             margin: '2rem auto',
           }}
@@ -79,7 +85,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
               background: 'rgba(217, 70, 239, 0.15)',
               border: '1px solid #d946ef',
               marginBottom: '1.25rem',
-              boxShadow: '0 0 15px rgba(217, 70, 239, 0.4)',
+              boxShadow: 'none',
             }}
           >
             <Wrench size={32} color="#d946ef" />
@@ -183,6 +189,9 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
             allowAppUpdates={allowAppUpdates}
             onOpenCookiesModal={onOpenCookiesModal}
             onBackToClips={onBackToClips}
+            autoLaunchToken={autoLaunchToken}
+            autoLaunchSafeZone={autoLaunchSafeZone}
+            onAutoLaunchHandled={onAutoLaunchHandled}
           />
         </Suspense>
       )}

@@ -93,7 +93,7 @@ export function useHistory({
           const clip_titles = (data.clips || []).map((c: any) => c.title || '').filter(Boolean);
           const key_quotes = (data.clips || []).flatMap((c: any) => c.key_quotes || []).filter(Boolean);
 
-          const isGDrive = data.source_type === 'gdrive' || video_id.startsWith('gdrive_');
+          const isGDrive = (data.source_type === 'gdrive' || data.source_type === 'tiktok' || data.source_type === 'instagram') || /^(gdrive|tiktok|ig)_/.test(video_id ?? '');
           const isUpload = data.source_type === 'upload' || video_id.startsWith('upload_');
           const isTwitch = data.source_type === 'twitch' || video_id.startsWith('twitch_');
           const sourceType: 'youtube' | 'upload' | 'gdrive' | 'twitch' = isTwitch
@@ -159,7 +159,7 @@ export function useHistory({
       try {
         const data: AnalyzeResponse = JSON.parse(raw);
 
-        const isGDrive = data.source_type === 'gdrive' || entry.source_type === 'gdrive' || entry.video_id.startsWith('gdrive_');
+        const isGDrive = (data.source_type === 'gdrive' || data.source_type === 'tiktok' || data.source_type === 'instagram') || entry.source_type === 'gdrive' || /^(gdrive|tiktok|ig)_/.test(entry.video_id ?? '');
         const isUpload = data.source_type === 'upload' || entry.source_type === 'upload' || entry.video_id.startsWith('upload_');
         const isTwitch = data.source_type === 'twitch' || entry.source_type === 'twitch' || entry.video_id.startsWith('twitch_');
 

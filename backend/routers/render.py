@@ -316,6 +316,12 @@ def get_hardware_acceleration_status():
                 "available": support.get("qsv", False),
             },
             {
+                "id": "videotoolbox",
+                "label": "Apple VideoToolbox",
+                "sub": "Mac GPU / media engine hardware encoding",
+                "available": support.get("videotoolbox", False),
+            },
+            {
                 "id": "cpu",
                 "label": "CPU Software (libx264)",
                 "sub": "Multi-threaded CPU (100% Universal)",

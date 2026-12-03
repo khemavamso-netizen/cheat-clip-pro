@@ -55,7 +55,7 @@
 .ai-status-row.is-error { border-color: rgba(255, 51, 102, 0.35); color: #fda4af; }
 .ai-status-text { flex: 1; min-width: 0; }
 .ai-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
-.ai-status-row.is-ok .ai-dot { background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.7); }
+.ai-status-row.is-ok .ai-dot { background: #10b981; box-shadow: none; }
 .ai-status-row.is-error .ai-dot { background: #f43f5e; }
 
 .ai-ghost-btn {

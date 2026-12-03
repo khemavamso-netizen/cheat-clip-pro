@@ -1,10 +1,13 @@
 import React from 'react';
-import { AlertTriangle, Upload, ExternalLink, X, RefreshCw, Sparkles, Zap } from 'lucide-react';
+import { AlertTriangle, Upload, ExternalLink, X, RefreshCw, Sparkles, Zap, Link2 } from 'lucide-react';
 import { HackerApiKeyInput } from '../HackerApiKeyInput';
+import { CampaignPanel } from '../CampaignPanel';
 import { useLanguage } from '../../locales';
 import type { CustomModelTestStatus } from '../../hooks/useAiModels';
 import { type AiProvider, providerEngineLabel } from '../../services/providerSettings';
 import { CliPanel, NineRouterPanel, ProviderPicker } from '../ai/AiEnginePanels';
+import { AutoFinishToggle } from '../AutoFinishBar';
+import { LinkQueuePanel, type LinkQueueApi } from '../LinkQueuePanel';
 import type { DurationPref } from '../../types';
 
 export interface SourceInputTabProps {
@@ -102,6 +105,7 @@ export interface SourceInputTabProps {
   setToastMessage: (msg: string | null) => void;
   error: string | null;
   setError: (err: string | null) => void;
+  linkQueue?: LinkQueueApi;
 }
 
 export const SourceInputTab: React.FC<SourceInputTabProps> = ({
@@ -182,6 +186,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
   setToastMessage,
   error,
   setError,
+  linkQueue,
 }) => {
   const { t } = useLanguage();
   const [isManualCustomModel, setIsManualCustomModel] = React.useState(false);
@@ -234,12 +239,10 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   fontWeight: 600,
                   fontSize: '0.85rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: sourceMode === 'youtube' ? '0 0 15px rgba(255, 30, 39, 0.45)' : 'none'
+                  boxShadow: sourceMode === 'youtube' ? 'none' : 'none'
                 }}
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style={{ color: '#ff1e27' }}>
-                  <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-                </svg>
+                <Link2 size={17} />
                 {t.form.tabYoutube}
               </button>
 
@@ -265,7 +268,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   fontWeight: 600,
                   fontSize: '0.85rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: sourceMode === 'twitch' ? '0 0 15px rgba(145, 70, 255, 0.45)' : 'none'
+                  boxShadow: sourceMode === 'twitch' ? 'none' : 'none'
                 }}
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style={{ color: '#9146ff' }}>
@@ -297,7 +300,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   fontWeight: 600,
                   fontSize: '0.85rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: sourceMode === 'gdrive' ? '0 0 15px rgba(0, 255, 102, 0.45)' : 'none'
+                  boxShadow: sourceMode === 'gdrive' ? 'none' : 'none'
                 }}
               >
                 <svg width="17" height="17" viewBox="0 0 87.3 78" fill="none">
@@ -333,7 +336,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   fontWeight: 600,
                   fontSize: '0.85rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: sourceMode === 'upload' ? '0 0 15px rgba(0, 229, 255, 0.45)' : 'none'
+                  boxShadow: sourceMode === 'upload' ? 'none' : 'none'
                 }}
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ color: '#00e5ff' }}>
@@ -359,7 +362,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       height: '48px',
                       background: 'var(--bg-main)',
                       border: '1px solid rgba(var(--primary-rgb), 0.35)',
-                      boxShadow: '0 0 8px rgba(var(--primary-rgb), 0.15)',
+                      boxShadow: 'none',
                       transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
                     }}
                     className="hacker-api-key-container"
@@ -369,10 +372,10 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         padding: '0 0.85rem',
-                        background: 'rgba(var(--primary-rgb), 0.08)',
-                        borderRight: '1px solid rgba(var(--primary-rgb), 0.25)',
-                        color: 'var(--primary)',
-                        fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+                        background: 'transparent',
+                        borderRight: 'none',
+                        color: 'var(--text-muted)',
+                        fontFamily: 'var(--font-sans)',
                         fontSize: '0.78rem',
                         fontWeight: 700,
                         letterSpacing: '0.05em',
@@ -380,7 +383,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      LINK &gt;
+                      <Link2 size={16} />
                     </div>
                     <input
                       id="youtube-url-input"
@@ -480,7 +483,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       height: '48px',
                       background: 'var(--bg-main)',
                       border: '1px solid rgba(145, 70, 255, 0.45)',
-                      boxShadow: '0 0 10px rgba(145, 70, 255, 0.2)',
+                      boxShadow: 'none',
                       transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
                     }}
                     className="hacker-api-key-container"
@@ -579,7 +582,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       background: 'rgba(145, 70, 255, 0.2)',
                       border: '1px solid #9146ff',
                       color: '#ffffff',
-                      boxShadow: '0 0 10px rgba(145, 70, 255, 0.3)'
+                      boxShadow: 'none'
                     }}
                   >
                     {loading ? (
@@ -615,7 +618,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       height: '48px',
                       background: 'var(--bg-main)',
                       border: '1px solid rgba(var(--primary-rgb), 0.35)',
-                      boxShadow: '0 0 8px rgba(var(--primary-rgb), 0.15)',
+                      boxShadow: 'none',
                       transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
                     }}
                     className="hacker-api-key-container"
@@ -625,10 +628,10 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         padding: '0 0.85rem',
-                        background: 'rgba(var(--primary-rgb), 0.08)',
-                        borderRight: '1px solid rgba(var(--primary-rgb), 0.25)',
-                        color: 'var(--primary)',
-                        fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+                        background: 'transparent',
+                        borderRight: 'none',
+                        color: 'var(--text-muted)',
+                        fontFamily: 'var(--font-sans)',
                         fontSize: '0.78rem',
                         fontWeight: 700,
                         letterSpacing: '0.05em',
@@ -636,7 +639,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      LINK &gt;
+                      <Link2 size={16} />
                     </div>
                     <input
                       id="gdrive-url-input"
@@ -772,7 +775,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       borderRadius: 'var(--radius)',
                       border: isDragOverVideo ? '2px dashed #00e5ff' : '1px dashed rgba(0, 229, 255, 0.45)',
                       background: isDragOverVideo ? 'rgba(0, 229, 255, 0.15)' : 'rgba(0, 229, 255, 0.04)',
-                      boxShadow: isDragOverVideo ? '0 0 20px rgba(0, 229, 255, 0.35)' : 'none',
+                      boxShadow: isDragOverVideo ? 'none' : 'none',
                       cursor: 'pointer',
                       transition: 'all 0.2s ease'
                     }}
@@ -787,7 +790,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       alignItems: 'center',
                       justifyContent: 'center',
                       color: '#00e5ff',
-                      boxShadow: '0 0 12px rgba(0, 229, 255, 0.35)'
+                      boxShadow: 'none'
                     }}>
                       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <polygon points="23 7 16 12 23 17 23 7"></polygon>
@@ -815,7 +818,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         fontSize: '0.82rem',
                         fontWeight: 700,
                         fontFamily: 'var(--font-mono)',
-                        boxShadow: '0 0 10px rgba(0, 229, 255, 0.3)'
+                        boxShadow: 'none'
                       }}
                     >
                       {t.form.chooseVideoFile}
@@ -830,7 +833,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                     borderRadius: 'var(--radius)',
                     background: 'rgba(0, 229, 255, 0.08)',
                     border: '1px solid #00e5ff',
-                    boxShadow: '0 0 12px rgba(0, 229, 255, 0.2)',
+                    boxShadow: 'none',
                     flexWrap: 'wrap',
                     gap: '1rem'
                   }}>
@@ -864,7 +867,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                         </div>
                         <div style={{ display: 'flex', gap: '0.5rem', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.2rem', alignItems: 'center' }}>
                           {uploadedVideoFile && (
-                            <span>[PKG] {(uploadedVideoFile.size / (1024 * 1024)).toFixed(1)} MB</span>
+                            <span>{(uploadedVideoFile.size / (1024 * 1024)).toFixed(1)} MB</span>
                           )}
                           {uploadedVideoInfo && uploadedVideoInfo.duration > 0 && (
                             <span> {Math.round(uploadedVideoInfo.duration)}s</span>
@@ -933,6 +936,8 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
               </div>
             )}
 
+            {linkQueue && <LinkQueuePanel queue={linkQueue} busy={loading} />}
+
             <div className="form-settings-grid">
               {/* Card 1: AI Engine Configuration */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', padding: '1.25rem', borderRadius: 'var(--radius)', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid rgba(255, 255, 255, 0.04)' }}>
@@ -966,7 +971,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                           {t.form.apiKeyLabel}
-                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: '0 0 8px rgba(255, 30, 39, 0.3)' }}>{t.form.apiKeyRequired}</span>
+                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: 'none' }}>{t.form.apiKeyRequired}</span>
                         </span>
                         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                           <a
@@ -1051,7 +1056,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                           {t.form.openrouterKeyLabel}
-                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: '0 0 8px rgba(255, 30, 39, 0.3)' }}>{t.form.apiKeyRequired}</span>
+                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: 'none' }}>{t.form.apiKeyRequired}</span>
                         </span>
                         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                           <a
@@ -1176,7 +1181,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                           {t.form.customBaseUrlLabel}
-                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: '0 0 8px rgba(255, 30, 39, 0.3)' }}>{t.form.apiKeyRequired}</span>
+                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: 'none' }}>{t.form.apiKeyRequired}</span>
                         </span>
                       </label>
                       <input
@@ -1230,7 +1235,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                       <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                           {t.form.customModelLabel}
-                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: '0 0 8px rgba(255, 30, 39, 0.3)' }}>{t.form.apiKeyRequired}</span>
+                          <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', fontWeight: 800, color: '#ff1e27', background: 'rgba(255, 30, 39, 0.15)', border: '1px solid #ff1e27', borderRadius: 'var(--radius)', padding: '0.1rem 0.45rem', letterSpacing: '0.05em', boxShadow: 'none' }}>{t.form.apiKeyRequired}</span>
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
                           {loadingCustomModels && (
@@ -1383,8 +1388,10 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
               {/* Card 2: Clip Parameters & Focus */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', padding: '1.25rem', borderRadius: 'var(--radius)', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid rgba(255, 255, 255, 0.04)' }}>
                 <h3 style={{ fontSize: '0.9rem', color: 'var(--secondary)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.25rem' }}>
-                  * {t.form.clipCustomizationTitle}
+                  {t.form.clipCustomizationTitle}
                 </h3>
+
+                <AutoFinishToggle />
 
                 {/* Preferred Duration Selector */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
@@ -1469,6 +1476,8 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                     style={{ height: '42px' }}
                   />
                 </div>
+
+                <CampaignPanel disabled={loading} />
 
                 {/* Target Clip Count Selector & Slider */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.25rem' }}>
@@ -1759,7 +1768,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
 
         {/* Error state */}
         {error && (
-          <section className="glass-panel" style={{ borderColor: '#ff1e27', background: 'rgba(255, 30, 39, 0.08)', boxShadow: '0 0 15px rgba(255, 30, 39, 0.25)' }}>
+          <section className="glass-panel" style={{ borderColor: '#ff1e27', background: 'rgba(255, 30, 39, 0.08)', boxShadow: 'none' }}>
             <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
               <span style={{ display: 'flex', color: '#ff1e27', lineHeight: 1, marginTop: '2px', filter: 'drop-shadow(0 0 6px rgba(255, 30, 39, 0.6))' }}>
                 <AlertTriangle size={24} />
@@ -1881,7 +1890,7 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                               alignItems: 'center',
                               gap: '0.4rem',
                               transition: 'all 0.2s ease',
-                              boxShadow: '0 0 10px rgba(255, 30, 39, 0.3)'
+                              boxShadow: 'none'
                             }}
                           >
                             <ExternalLink size={13} />

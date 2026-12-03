@@ -50,7 +50,7 @@
   height: 100%;
   background: linear-gradient(90deg, var(--primary) 0%, var(--secondary) 100%);
   transition: width 0.4s ease;
-  box-shadow: 0 0 12px rgba(255, 94, 58, 0.5);
+  box-shadow: none;
 }
 
 .batch-overall-meta {
@@ -198,7 +198,7 @@
 
 .batch-retry-single-btn:hover {
   background: rgba(245, 158, 11, 0.25);
-  box-shadow: 0 0 8px var(--status-warning-glow);
+  box-shadow: none;
 }
 
 .batch-error-msg-box {
@@ -224,7 +224,7 @@
   font-size: 0.75rem;
   padding: 0.45rem 0.95rem;
   cursor: pointer;
-  box-shadow: 0 0 12px var(--status-warning-glow);
+  box-shadow: none;
   transition: var(--transition-fast);
 }
 

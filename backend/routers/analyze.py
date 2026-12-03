@@ -47,6 +47,7 @@ from backend.services.openai_compatible_service import (
     test_custom_model,
 )
 from backend.security import mask_sensitive_text
+from backend.services.social_service import PLATFORM_LABEL, detect_social_platform, download_social_video
 from backend.services.llm_providers_service import (
     CLI_TOOLS,
     NINEROUTER_DEFAULT_BASE_URL,
@@ -90,7 +91,10 @@ from backend.utils.text import (
 
 # Controlled vocabularies for the two clip labels (kept in English on purpose: they are enum codes, not display text)
 HOOK_TYPES = ("outcome_first", "expert_explainer", "contrarian", "specific_number", "imperative", "other")
-CLIP_FORMATS = ("hot_take", "reaction_moment", "micro_lesson", "story_moment", "highlight")
+CLIP_FORMATS = ("hot_take", "reaction_moment", "micro_lesson", "story_moment", "highlight", "montage")
+
+
+from backend.services.campaign import apply_campaign_to_texts, build_campaign_prompt_block
 
 
 def normalize_clip_label(value, allowed) -> str:
@@ -99,6 +103,28 @@ def normalize_clip_label(value, allowed) -> str:
         return ""
     key = re.sub(r"[\s\-]+", "_", str(value).strip().lower())
     return key if key in allowed else ""
+
+
+def normalize_clip_segments(raw, start: float, end: float) -> list:
+    """Validates montage ("gap clip") segments: >= 2 non-overlapping ranges inside [start, end], each >= 2s."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for item in raw:
+        try:
+            s_t, e_t = float(item.get("start")), float(item.get("end"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        s_t, e_t = max(s_t, start), min(e_t, end)
+        if e_t - s_t >= 2.0:
+            out.append({"start": round(s_t, 2), "end": round(e_t, 2)})
+    out.sort(key=lambda x: x["start"])
+    clean = []
+    for seg in out:
+        if clean and seg["start"] < clean[-1]["end"]:
+            continue
+        clean.append(seg)
+    return clean if len(clean) >= 2 else []
 
 
 def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
@@ -121,6 +147,7 @@ def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
             "hashtag_suggestion": str(c.get('hashtag_suggestion', '') or ''),
             "hook_type": normalize_clip_label(c.get('hook_type'), HOOK_TYPES),
             "clip_format": normalize_clip_label(c.get('clip_format'), CLIP_FORMATS),
+            "segments": c.get('segments') if isinstance(c.get('segments'), list) else [],
         })
     return {
         "summary": str(data.get("summary", "") or ""),
@@ -209,6 +236,7 @@ def parse_lenient_json_analysis(raw_text: str, channel: str = "", lang_code: str
                     "hashtag_suggestion": tag_m.group(1) if tag_m else "",
                     "hook_type": hook_type_m.group(1) if hook_type_m else "",
                     "clip_format": clip_fmt_m.group(1) if clip_fmt_m else "",
+                    "segments": [],
                 }
 
             if clip_obj.get("start_time", 0.0) or clip_obj.get("end_time", 0.0) or clip_obj.get("title"):
@@ -546,9 +574,52 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
         req_clean = request.url.strip()
         is_uploaded = False
         is_gdrive = is_google_drive_url(req_clean)
+        social_platform = detect_social_platform(req_clean)
+        social_meta: Optional[dict] = None
         uploaded_file_path: Optional[Path] = None
 
-        if is_gdrive:
+        if social_platform:
+            # TikTok / Instagram: download the whole (short) video once, then reuse the upload pipeline
+            label = PLATFORM_LABEL[social_platform]
+            yield _sse({
+                "step": 1,
+                "step_progress": 10,
+                "overall_progress": 5,
+                "stage": f"Connecting to {label}",
+                "detail": f"Reading {label} video details...",
+                "message": f"Connecting to {label}..."
+            })
+            loop = asyncio.get_running_loop()
+            social_queue: asyncio.Queue = asyncio.Queue()
+
+            def social_progress(stage: str, detail: str, step_pct: int = 30):
+                loop.call_soon_threadsafe(social_queue.put_nowait, {
+                    "step": 1,
+                    "step_progress": step_pct,
+                    "overall_progress": min(22, 5 + int(step_pct * 0.17)),
+                    "stage": stage,
+                    "detail": detail,
+                    "message": detail
+                })
+
+            try:
+                task = asyncio.create_task(
+                    asyncio.to_thread(download_social_video, req_clean, social_progress, request.cookies)
+                )
+                while not task.done():
+                    try:
+                        evt = await asyncio.wait_for(social_queue.get(), timeout=0.2)
+                        yield _sse(evt)
+                    except asyncio.TimeoutError:
+                        pass
+                while not social_queue.empty():
+                    yield _sse(social_queue.get_nowait())
+                uploaded_file_path, social_meta = await task
+                is_uploaded = True
+            except Exception as e:
+                yield _sse({"error": str(e), "status": 400})
+                return
+        elif is_gdrive:
             yield _sse({
                 "step": 1,
                 "step_progress": 10,
@@ -616,9 +687,9 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                     return
 
             video_id = uploaded_file_path.stem
-            canonical_url = req_clean if is_gdrive else f"/api/video/{uploaded_file_path.name}"
+            canonical_url = req_clean if (is_gdrive or social_platform) else f"/api/video/{uploaded_file_path.name}"
             video_url = f"/api/video/{uploaded_file_path.name}"
-            source_type = "gdrive" if is_gdrive else "upload"
+            source_type = social_platform or ("gdrive" if is_gdrive else "upload")
 
             yield _sse({
                 "step": 1,
@@ -633,6 +704,9 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 metadata = await asyncio.to_thread(get_video_file_metadata, uploaded_file_path)
                 title = metadata.get("title") or (uploaded_file_path.stem.replace("gdrive_", "GDrive: ") if is_gdrive else uploaded_file_path.stem)
                 channel = "Google Drive" if is_gdrive else "Local Upload"
+                if social_meta:
+                    title = social_meta.get("title") or title
+                    channel = social_meta.get("uploader") or PLATFORM_LABEL[social_platform]
                 duration = metadata.get("duration", 0.0)
                 is_live = False
                 live_status = "not_live"
@@ -1669,6 +1743,20 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 f"IMPORTANT: Regardless of the language this query was typed in, your generated titles, summaries, quotes, and captions MUST REMAIN IN THE VIDEO'S SPOKEN LANGUAGE ({lang_name}). DO NOT translate the video's content to match the language of the search query.\n\n"
             )
 
+        campaign_ctx = request.campaign.model_dump() if getattr(request, "campaign", None) else None
+        if campaign_ctx:
+            c_lo, c_hi = campaign_ctx.get("min_duration"), campaign_ctx.get("max_duration")
+            if c_lo or c_hi:
+                min_target_duration = float(c_lo) if c_lo else min_target_duration
+                max_target_duration = float(c_hi) if c_hi else max_target_duration
+                dur_range = f"{int(min_target_duration)}-{int(max_target_duration)}s"
+                duration_instruction = (
+                    f"STRICT CLIP DURATION REQUIREMENTS (campaign rule, Target: {dur_range}):\n"
+                    f"- Every clip MUST be between {int(min_target_duration)} and {int(max_target_duration)} seconds. Never shorter, never longer.\n"
+                    f"- Include sufficient context so every clip works as a complete standalone video."
+                )
+        campaign_instruction = build_campaign_prompt_block(campaign_ctx, lang_name)
+
         channel_context = f"- Channel / Host / Creator: {channel}\n" if channel else ""
 
         prompt = (
@@ -1703,6 +1791,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             f"{duration_instruction}\n\n"
             f"{clip_count_instruction}\n\n"
             f"{focus_instruction}"
+            f"{campaign_instruction}"
             f"CLIP LABELS & HOOK PLACEMENT (short-form formats that perform on TikTok, Reels and Shorts):\n"
             f"- `hook_type` = how the clip opens in its first ~2 seconds. Use exactly one of: "
             f"outcome_first (the result, transformation or a striking number is shown or said right away), "
@@ -1713,7 +1802,11 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             f"- `clip_format` = what kind of clip it is. Use exactly one of: "
             f"hot_take (controversial opinion or claim), reaction_moment (authentic reaction, surprise or emotional beat), "
             f"micro_lesson (self-contained tip or explanation), story_moment (short story with setup and payoff), "
-            f"highlight (gameplay, sports or another peak moment).\n"
+            f"highlight (gameplay, sports or another peak moment), montage (see GAP CLIPS below).\n"
+            f"- GAP CLIPS (optional, at most 1-2 per video): when the speaker returns to the same point at several separate moments, you MAY build ONE montage clip "
+            f"from 2-4 non-consecutive moments. Set `clip_format` to montage, set `start_time` to the first segment start and `end_time` to the last segment end, "
+            f"and add `segments`: [{{\"start\": <seconds>, \"end\": <seconds>}}, ...] in chronological order, each segment 3-20s, total 20-60s. "
+            f"Every other clip must omit `segments`.\n"
             f"- HOOK PLACEMENT: the first 1.5-2 seconds decide most of a clip's reach. Choose `start_time` so the clip opens ON the hook, "
             f"not on greetings, filler words or setup chatter, and set `hook_time` to that line.\n"
             f"- SEARCHABLE TITLES: where it reads naturally, make the title name the topic, guest or claim so the clip can be found through in-app search.\n\n"
@@ -2108,6 +2201,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                             "hashtag_suggestion": getattr(c, 'hashtag_suggestion', ''),
                                             "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
                                             "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
+                                        "segments": getattr(c, 'segments', []) or [],
                                         }
                                         for c in raw_clips
                                     ]
@@ -2177,6 +2271,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                                     "hashtag_suggestion": getattr(c, 'hashtag_suggestion', ''),
                                                     "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
                                                     "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
+                                        "segments": getattr(c, 'segments', []) or [],
                                                 }
                                                 for c in raw_clips
                                             ]
@@ -2413,6 +2508,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             # Ensure hashtags are always lowercase
             caption_sug = lowercase_hashtags_in_string(raw_clip.get('caption_suggestion', ''))
             hashtag_sug = lowercase_hashtags_in_string(raw_clip.get('hashtag_suggestion', ''))
+            caption_sug, hashtag_sug = apply_campaign_to_texts(caption_sug, hashtag_sug, campaign_ctx)
             
             final_clips.append(ViralClip(
                 title=sanitize_first_person_title(raw_clip.get('title', ''), channel, lang=lang_code),
@@ -2426,7 +2522,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 caption_suggestion=caption_sug,
                 hashtag_suggestion=hashtag_sug,
                 hook_type=normalize_clip_label(raw_clip.get('hook_type'), HOOK_TYPES),
-                clip_format=normalize_clip_label(raw_clip.get('clip_format'), CLIP_FORMATS)
+                clip_format=normalize_clip_label(raw_clip.get('clip_format'), CLIP_FORMATS),
+                segments=normalize_clip_segments(raw_clip.get('segments'), start, end)
             ))
 
         # Enforce max constraint of ~200 clips for auto clip count

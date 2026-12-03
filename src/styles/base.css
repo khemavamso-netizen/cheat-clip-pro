@@ -145,7 +145,7 @@ input[type="range"]::-webkit-slider-thumb,
   border-radius: var(--radius);  /* STRICT ZERO RADIUS */
   border: 1px solid #ffffff !important;
   background: var(--primary) !important;
-  box-shadow: 0 0 12px rgba(var(--primary-rgb), 0.85) !important;
+  box-shadow: none;
   cursor: ew-resize;
   transition: all 0.1s ease;
 }
@@ -157,7 +157,7 @@ input[type="range"]::-webkit-slider-thumb:hover,
 .player-timeline-slider::-webkit-slider-thumb:hover {
   background: #ff33ff !important;
   border-color: #ffffff !important;
-  box-shadow: 0 0 18px rgba(255, 51, 255, 1) !important;
+  box-shadow: none;
 }
 
 input[type="range"]::-moz-range-thumb,
@@ -170,7 +170,7 @@ input[type="range"]::-moz-range-thumb,
   border-radius: var(--radius);
   border: 1px solid #ffffff !important;
   background: var(--primary) !important;
-  box-shadow: 0 0 12px rgba(var(--primary-rgb), 0.85) !important;
+  box-shadow: none;
   cursor: ew-resize;
 }
 
@@ -201,7 +201,7 @@ input[type="checkbox"]:hover {
 input[type="checkbox"]:checked {
   background-color: var(--primary) !important;
   border-color: #ff33ff !important;
-  box-shadow: 0 0 10px rgba(var(--primary-rgb), 0.5) !important;
+  box-shadow: none;
 }
 
 input[type="checkbox"]:checked::after {
@@ -240,7 +240,7 @@ input[type="radio"]:hover {
 input[type="radio"]:checked {
   background-color: #0c0b12 !important;
   border-color: var(--primary) !important;
-  box-shadow: 0 0 10px rgba(var(--primary-rgb), 0.4) !important;
+  box-shadow: none;
 }
 
 input[type="radio"]:checked::after {
@@ -301,7 +301,7 @@ input[type="radio"]:checked::after {
 .workflow-tab-btn.is-analyzing {
   border-color: #f59e0b;
   color: #fbbf24;
-  box-shadow: 0 0 14px rgba(245, 158, 11, 0.3);
+  box-shadow: none;
 }
 
 .workflow-step-num {
@@ -325,7 +325,7 @@ input[type="radio"]:checked::after {
   background: rgba(var(--primary-rgb), 0.2);
   border-color: var(--primary);
   color: var(--primary);
-  box-shadow: 0 0 8px rgba(var(--primary-rgb), 0.4);
+  box-shadow: none;
 }
 
 .workflow-tab-btn.step-done .workflow-step-num {
@@ -391,14 +391,14 @@ input[type="radio"]:checked::after {
 
 .workflow-process-connector.completed .connector-line {
   background: #00ff66;
-  box-shadow: 0 0 6px rgba(0, 255, 102, 0.4);
+  box-shadow: none;
 }
 
 .workflow-process-connector.completed .connector-arrow-box {
   background: rgba(0, 255, 102, 0.12);
   border-color: #00ff66;
   color: #00ff66;
-  box-shadow: 0 0 8px rgba(0, 255, 102, 0.35);
+  box-shadow: none;
 }
 
 .workflow-tab-btn:disabled {
@@ -420,14 +420,14 @@ input[type="radio"]:checked::after {
   background: rgba(0, 255, 102, 0.15) !important;
   border: 1px solid #00ff66 !important;
   color: #00ff66 !important;
-  box-shadow: 0 0 8px rgba(0, 255, 102, 0.3) !important;
+  box-shadow: none;
 }
 
 .workflow-tab-count.analyzing-badge {
   background: rgba(245, 158, 11, 0.15) !important;
   border: 1px solid #f59e0b !important;
   color: #f59e0b !important;
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.35) !important;
+  box-shadow: none;
 }
 
 /* Active Video Status Banner (Flow level) */
@@ -439,7 +439,7 @@ input[type="radio"]:checked::after {
   background: var(--bg-surface);
   border: 1.5px solid var(--primary);
   border-left: 4px solid var(--primary);
-  box-shadow: 0 0 16px rgba(240, 38, 255, 0.25);
+  box-shadow: none;
   font-family: var(--font-mono);
   flex-wrap: wrap;
   gap: 0.75rem;
@@ -474,13 +474,13 @@ input[type="radio"]:checked::after {
   align-items: center;
   justify-content: center;
   transition: all 0.15s ease;
-  box-shadow: 0 0 10px rgba(255, 30, 39, 0.2);
+  box-shadow: none;
 }
 
 .active-video-close-btn:hover {
   background: #ff1e27;
   color: #ffffff;
-  box-shadow: 0 0 15px rgba(255, 30, 39, 0.6);
+  box-shadow: none;
 }
 
 .glass-panel:hover {

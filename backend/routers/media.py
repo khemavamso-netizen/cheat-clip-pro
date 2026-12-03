@@ -287,6 +287,101 @@ async def extract_clip_audio_stream(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/api/clip-face")
+async def clip_face_box(payload: dict):
+    """
+    Speaker / subject position for ONE clip file, using the same multi-frame detector as the server
+    renderer. The browser (WebCodecs) renderer calls this per clip so every clip is framed on its own
+    speaker instead of reusing the single box detected for the Studio preview.
+    """
+    from backend.config import detect_speaker_face_box
+
+    source = str(payload.get("source_url") or "").strip()
+    file_path = resolve_media_source_path(source) if source else None
+    if not file_path or not file_path.exists() or not _is_safe_path(file_path):
+        raise HTTPException(status_code=404, detail="Media source file not found on server")
+    facecam_position = str(payload.get("facecam_position") or "auto")
+    streamer_preset = str(payload.get("streamer_preset") or "none")
+    box = await asyncio.to_thread(detect_speaker_face_box, str(file_path), facecam_position, streamer_preset)
+    if streamer_preset == "none" and facecam_position == "auto" and box.get("found"):
+        # Multi-camera clips: speaker centre per shot so the crop follows every cut
+        try:
+            from backend.video.shot_framing import detect_shot_framing
+            from backend.video_engine import YUNET_MODEL_PATH
+            shots = await asyncio.to_thread(detect_shot_framing, str(file_path), YUNET_MODEL_PATH,
+                                            float(box.get("cx", 0.5)), float(box.get("cy", 0.35)))
+            if shots:
+                box = {**box, "shots": shots}
+        except Exception as exc:
+            logger.warning(f"Per-shot framing skipped for {file_path.name}: {exc}")
+    return box
+
+
+_CLIP_WORDS_CACHE: dict = {}
+_CLIP_WORDS_LOCK = asyncio.Lock()
+
+
+@router.post("/api/clip-words")
+async def clip_word_timestamps(payload: dict):
+    """
+    Word-level caption timings for one clip, measured from the clip's own audio with Whisper
+    (same engine the server renderer uses). Used by the browser (WebCodecs) renderer so its
+    burned-in captions are acoustically in sync instead of estimated from subtitle lines.
+
+    Body: {source_url, start_time=0, duration, language?}. Returned word times are relative
+    to ``start_time`` (0.0 = first frame of the clip).
+    """
+    from backend.config import transcribe_clip_words
+
+    source = str(payload.get("source_url") or "").strip()
+    start_time = max(0.0, float(payload.get("start_time") or 0.0))
+    duration = float(payload.get("duration") or 0.0)
+    language = (payload.get("language") or None)
+    if language not in (None, "id", "en"):
+        language = None
+    if not source or duration <= 0 or duration > 900:
+        raise HTTPException(status_code=400, detail="source_url and a duration between 0 and 900s are required")
+
+    file_path = resolve_media_source_path(source)
+    if not file_path or not file_path.exists() or not _is_safe_path(file_path):
+        raise HTTPException(status_code=404, detail="Media source file not found on server")
+
+    cache_key = (str(file_path), round(start_time, 2), round(duration, 2), language, file_path.stat().st_mtime)
+    if cache_key in _CLIP_WORDS_CACHE:
+        return {"words": _CLIP_WORDS_CACHE[cache_key], "cached": True}
+
+    wav_path = TEMP_DIR / f"clipwords_{uuid.uuid4().hex}.wav"
+    try:
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{start_time:.3f}", "-i", str(file_path), "-t", f"{duration:.3f}",
+            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path),
+        ]
+        proc = await asyncio.to_thread(subprocess.run, cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        if proc.returncode != 0 or not wav_path.exists():
+            raise HTTPException(status_code=500, detail="Failed to extract clip audio for word timing")
+
+        # One transcription at a time: Whisper is CPU/GPU heavy and not re-entrant.
+        async with _CLIP_WORDS_LOCK:
+            words = await asyncio.to_thread(transcribe_clip_words, str(wav_path), None, 0.0, duration, language)
+        words = [
+            {"word": w["word"], "start": float(w["start"]), "end": float(w["end"])}
+            for w in (words or [])
+            if w.get("word") and float(w.get("start", 0)) < duration + 0.5
+        ]
+        if len(_CLIP_WORDS_CACHE) > 200:
+            _CLIP_WORDS_CACHE.clear()
+        _CLIP_WORDS_CACHE[cache_key] = words
+        return {"words": words, "cached": False}
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Audio extraction timed out")
+    finally:
+        try:
+            wav_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
 @router.get("/api/video/{file_name:path}")
 def get_video_file(file_name: str, request: Request):
     """

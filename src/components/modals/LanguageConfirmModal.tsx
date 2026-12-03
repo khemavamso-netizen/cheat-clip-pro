@@ -31,7 +31,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
           alignItems: 'stretch',
           background: '#0a0910',
           border: '1.5px solid var(--primary)',
-          boxShadow: '0 0 35px rgba(var(--primary-rgb), 0.35)',
+          boxShadow: 'none',
         }}
       >
         <div
@@ -45,9 +45,6 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ color: '#ff1e27', fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: '1rem' }}>
-              &gt;_
-            </span>
             <span
               style={{
                 fontFamily: 'var(--font-mono)',
@@ -57,7 +54,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
                 letterSpacing: '0.04em',
               }}
             >
-              SYS // KONFIRMASI BAHASA AUDIO VIDEO
+              Konfirmasi bahasa audio
             </span>
           </div>
           <button
@@ -99,7 +96,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
               textTransform: 'uppercase',
             }}
           >
-            &gt; PILIHAN TARGET BAHASA TRANSKRIP:
+            Pilih bahasa transkrip
           </label>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
             <button
@@ -121,7 +118,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
                 background: transcriptLanguage === 'en' ? 'rgba(var(--primary-rgb), 0.12)' : '#0d0d14',
                 border: transcriptLanguage === 'en' ? '2px solid var(--primary)' : '1px solid #272238',
                 color: transcriptLanguage === 'en' ? 'var(--primary)' : 'var(--text-muted)',
-                boxShadow: transcriptLanguage === 'en' ? '0 0 15px rgba(var(--primary-rgb), 0.3)' : 'none',
+                boxShadow: transcriptLanguage === 'en' ? 'none' : 'none',
               }}
             >
               <span>[EN]</span>
@@ -147,7 +144,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
                 background: transcriptLanguage === 'id' ? 'rgba(var(--primary-rgb), 0.12)' : '#0d0d14',
                 border: transcriptLanguage === 'id' ? '2px solid var(--primary)' : '1px solid #272238',
                 color: transcriptLanguage === 'id' ? 'var(--primary)' : 'var(--text-muted)',
-                boxShadow: transcriptLanguage === 'id' ? '0 0 15px rgba(var(--primary-rgb), 0.3)' : 'none',
+                boxShadow: transcriptLanguage === 'id' ? 'none' : 'none',
               }}
             >
               <span>[ID]</span>
@@ -186,7 +183,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
             onClick={onClose}
             style={{ padding: '0.65rem 1.25rem', fontFamily: 'var(--font-mono)' }}
           >
-            [ BATAL ]
+            Batal
           </button>
           <button
             type="button"
@@ -197,7 +194,7 @@ export const LanguageConfirmModal: React.FC<LanguageConfirmModalProps> = ({
             }}
             style={{ padding: '0.65rem 1.75rem' }}
           >
-            [ LANJUTKAN HACK CLIPS → ]
+            Lanjutkan
           </button>
         </div>
       </div>

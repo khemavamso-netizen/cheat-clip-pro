@@ -169,12 +169,36 @@ export function buildCaptionChunksForClip(
     }
   }
 
+  return chunkCaptionWords(allWords, clipStart, 1.5);
+}
+
+/**
+ * Builds caption chunks from real (acoustic) word timestamps, e.g. Whisper output from /api/clip-words.
+ * `words` are relative to the clip (0 = first frame); `clipStart` shifts them onto the timeline
+ * the renderer expects (the same absolute timeline as buildCaptionChunksForClip).
+ */
+export function buildCaptionChunksFromWords(
+  words: Array<{ word: string; start: number; end: number }>,
+  clipStart: number = 0
+): CaptionChunk[] {
+  const allWords: CaptionWord[] = [];
+  for (const w of words) {
+    const text = cleanCaptionText(w.word || '');
+    if (!text) continue;
+    const start = clipStart + Math.max(0, w.start);
+    allWords.push({ text, start, end: Math.max(start + 0.08, clipStart + w.end) });
+  }
+  return chunkCaptionWords(allWords, clipStart, 0.3);
+}
+
+/** Groups timed words into short 1-3 word caption chunks. */
+function chunkCaptionWords(allWords: CaptionWord[], clipStart: number, openingSnapSec: number): CaptionChunk[] {
   if (allWords.length === 0) return [];
 
   // Guarantee seamless opening subtitle:
   // If the first word starts close to the beginning (<= 1.5s), clamp to clipStart
   // so the opening caption is immediately visible from frame 0
-  if (allWords.length > 0 && (allWords[0].start - clipStart) <= 1.5) {
+  if (allWords.length > 0 && (allWords[0].start - clipStart) <= openingSnapSec) {
     allWords[0].start = clipStart;
   }
 

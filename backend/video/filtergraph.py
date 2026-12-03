@@ -24,7 +24,9 @@ def build_ffmpeg_filtergraph(
     ass_subtitles_path: Optional[str] = None,
     face_box: Optional[Dict[str, Any]] = None,
     title_y_percent: Optional[float] = None,
-    crop_x_percent: Optional[float] = None
+    crop_x_percent: Optional[float] = None,
+    input_label: str = "[0:v]",
+    zoom_filter: Optional[str] = None
 ) -> Tuple[str, str]:
     """
     Constructs the FFmpeg -filter_complex chain with proper aspect ratio center-cropping.
@@ -33,7 +35,7 @@ def build_ffmpeg_filtergraph(
     filters = []
     aspect_ratio = normalize_aspect_for_preset(aspect_ratio, streamer_preset).strip().lower()
     # Guarantee video presentation timestamp strictly begins at 0.000 to eliminate initial subtitle offset / delay
-    filters.append("[0:v]setpts=PTS-STARTPTS[v_pts]")
+    filters.append(f"{input_label}setpts=PTS-STARTPTS[v_pts]")
 
     face_cx = float(face_box.get("cx", face_center_ratio)) if face_box else face_center_ratio
     face_cy = float(face_box.get("cy", 0.78 if streamer_preset in FACECAM_PRESETS else 0.35)) if face_box else 0.35
@@ -228,6 +230,15 @@ def build_ffmpeg_filtergraph(
 
         current_v = "[layout_base]"
 
+    elif aspect_ratio == "9:16" and crop_x_percent is None and face_box and face_box.get("shots"):
+        # Full Bleed 9:16, re-centred on the speaker in every shot (crop x is evaluated per frame)
+        from backend.video.shot_framing import piecewise_crop_ratio_expr
+        cx_expr = piecewise_crop_ratio_expr(face_box["shots"], lambda cx: max(0.05, min(0.95, float(cx))))
+        filters.append(
+            f"[v_pts]crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos[layout_base]"
+        )
+        current_v = "[layout_base]"
+
     elif aspect_ratio == "9:16":
         # Full Bleed 9:16 with Face Tracking / Manual horizontal crop offset
         if crop_x_percent is not None:
@@ -314,6 +325,11 @@ def build_ffmpeg_filtergraph(
                 f"[v_pts]{crop_169},pad=1080:1920:0:656:black[layout_base]"
             )
         current_v = "[layout_base]"
+
+    # 1b. Optional punch-in zoom (applied to the finished layout, before titles / subtitles are burned in)
+    if zoom_filter:
+        filters.append(f"{current_v}{zoom_filter}[v_zoomed]")
+        current_v = "[v_zoomed]"
 
     # 2. Subtitles & Title Burning via libass (.ass)
     # (If ass_subtitles_path is provided, it contains BOTH the title and subtitles rendered with exact matching fonts)

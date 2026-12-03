@@ -274,13 +274,13 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  box-shadow: 0 0 16px var(--status-success-glow);
+  box-shadow: none;
   transition: var(--transition-fast);
 }
 
 .btnPrimary:hover {
   filter: brightness(1.15);
-  box-shadow: 0 0 24px var(--status-success-glow);
+  box-shadow: none;
 }
 
 .uptodateCard {

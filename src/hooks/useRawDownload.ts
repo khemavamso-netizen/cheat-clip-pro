@@ -84,7 +84,7 @@ export function useRawDownload({
 
     const targetUrl = (result.video_url && !result.video_url.startsWith('blob:'))
       ? result.video_url
-      : (result.video_id?.startsWith('gdrive_') || result.video_id?.startsWith('upload_'))
+      : (/^(gdrive|tiktok|ig)_/.test(result.video_id ?? '') || result.video_id?.startsWith('upload_'))
         ? `/api/video/${result.video_id}`
         : (url.trim() ? url.trim() : `https://www.youtube.com/watch?v=${result.video_id}`);
     setIsDownloadingRaw(true);
@@ -228,7 +228,7 @@ export function useRawDownload({
           ...prev,
           [clipKey]: { status: 'ready' }
         }));
-        setToastMessage(`[OK] ${clip.title} (raw)`);
+        setToastMessage(`${clip.title} (raw)`);
         setTimeout(() => {
           setClipDownloadStates(prev => ({
             ...prev,
@@ -271,7 +271,7 @@ export function useRawDownload({
 
     const targetUrl = (result.video_url && !result.video_url.startsWith('blob:'))
       ? result.video_url
-      : (result.video_id?.startsWith('gdrive_') || result.video_id?.startsWith('upload_'))
+      : (/^(gdrive|tiktok|ig)_/.test(result.video_id ?? '') || result.video_id?.startsWith('upload_'))
         ? `/api/video/${result.video_id}`
         : (url.trim() ? url.trim() : `https://www.youtube.com/watch?v=${result.video_id}`);
 

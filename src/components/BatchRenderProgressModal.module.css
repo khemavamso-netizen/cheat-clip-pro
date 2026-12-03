@@ -74,7 +74,7 @@
   height: 100%;
   background: var(--gradient-primary);
   transition: width 0.35s ease;
-  box-shadow: 0 0 12px var(--primary-glow);
+  box-shadow: none;
 }
 
 .overallMeta {
@@ -189,7 +189,7 @@
   font-weight: 700;
   font-family: var(--font-mono);
   padding: 0.2rem 0.55rem;
-  box-shadow: 0 0 10px var(--status-success-glow);
+  box-shadow: none;
   transition: var(--transition-fast);
 }
 
@@ -219,7 +219,7 @@
 
 .retrySingleBtn:hover {
   background: rgba(245, 158, 11, 0.25);
-  box-shadow: 0 0 8px var(--status-warning-glow);
+  box-shadow: none;
 }
 
 .errorMsgBox {
@@ -255,7 +255,7 @@
   font-size: 0.75rem;
   padding: 0.5rem 1rem;
   cursor: pointer;
-  box-shadow: 0 0 12px var(--status-warning-glow);
+  box-shadow: none;
   transition: var(--transition-fast);
 }
 
@@ -272,7 +272,7 @@
   background: var(--gradient-primary);
   border: 1px solid var(--primary);
   color: #fff;
-  box-shadow: 0 0 14px var(--primary-glow);
+  box-shadow: none;
   transition: var(--transition-fast);
 }
 

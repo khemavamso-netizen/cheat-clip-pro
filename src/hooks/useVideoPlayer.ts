@@ -112,7 +112,7 @@ export function useVideoPlayer({ result, setActiveClip }: UseVideoPlayerOptions)
   }, [startTracking, stopTracking]);
 
   const initPlayer = useCallback((videoId: string, forceRecreate = false) => {
-    if (!videoId || videoId.startsWith('upload_') || videoId.startsWith('gdrive_')) {
+    if (!videoId || videoId.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')) {
       return;
     }
     if (videoId.startsWith('twitch_')) {
@@ -270,9 +270,9 @@ export function useVideoPlayer({ result, setActiveClip }: UseVideoPlayerOptions)
     const isDirect = Boolean(
       result.video_url ||
       result.source_type === 'upload' ||
-      result.source_type === 'gdrive' ||
+      (result.source_type === 'gdrive' || result.source_type === 'tiktok' || result.source_type === 'instagram') ||
       result.video_id?.startsWith('upload_') ||
-      result.video_id?.startsWith('gdrive_')
+      /^(gdrive|tiktok|ig)_/.test(result.video_id ?? '')
     );
     if (isDirect) {
       if (directVideoPlayerRef.current) {

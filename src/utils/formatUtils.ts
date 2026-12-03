@@ -16,6 +16,27 @@ export const extractHashtagsAndText = (summary: string): { text: string; hashtag
   return { text, hashtags };
 };
 
+/**
+ * Ready-to-post text: caption, blank line, then unique hashtags (original casing kept,
+ * so mandatory campaign tags such as #BrandName stay exactly as written).
+ */
+export const buildPostText = (caption?: string, hashtagSuggestion?: string): string => {
+  const rawCaption = (caption || '').trim();
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  const collect = (src: string) => {
+    for (const m of src.match(/#[\p{L}\p{N}_]+/gu) || []) {
+      const k = m.toLowerCase();
+      if (!seen.has(k)) { seen.add(k); tags.push(m); }
+    }
+  };
+  // Tags already inside the caption count as present; they are pulled out and re-listed once at the end.
+  collect(rawCaption);
+  collect(hashtagSuggestion || '');
+  const body = rawCaption.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
+  return [body, tags.join(' ')].filter(Boolean).join('\n\n');
+};
+
 export interface RelativeTimeTranslations {
   justNow: string;
   minsAgo: (mins: number) => string;

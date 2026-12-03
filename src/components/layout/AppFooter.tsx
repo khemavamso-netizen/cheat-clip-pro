@@ -45,7 +45,7 @@ export const AppFooter: React.FC = () => {
           }}
           onMouseEnter={(e) => {
             e.currentTarget.style.color = 'var(--primary)';
-            e.currentTarget.style.textShadow = '0 0 10px rgba(var(--primary-rgb), 0.6)';
+            e.currentTarget.style.textShadow = 'none';
           }}
           onMouseLeave={(e) => {
             e.currentTarget.style.color = '#f4f4f5';

@@ -260,7 +260,8 @@ async def analyze_with_openrouter(
         '      "caption_suggestion": "Social media post caption",\n'
         '      "hashtag_suggestion": "#hashtag1 #hashtag2",\n'
         '      "hook_type": "outcome_first | expert_explainer | contrarian | specific_number | imperative | other",\n'
-        '      "clip_format": "hot_take | reaction_moment | micro_lesson | story_moment | highlight"\n'
+        '      "clip_format": "hot_take | reaction_moment | micro_lesson | story_moment | highlight | montage",\n'
+        '      "segments": [{"start": 0.0, "end": 0.0}]  (ONLY for montage clips; otherwise omit)\n'
         "    }\n"
         "  ]\n"
         "}"

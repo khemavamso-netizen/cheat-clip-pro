@@ -1,4 +1,5 @@
 import React from 'react';
+import { AutoFinishBar } from '../AutoFinishBar';
 import {
   Play,
   Download,
@@ -21,7 +22,8 @@ import {
 import { HeatmapTimeline } from '../HeatmapTimeline';
 import { useLanguage } from '../../locales';
 import type { HistoryEntry, AnalyzeResponse, ViralClip } from '../../types';
-import { formatSeconds, extractHashtagsAndText } from '../../utils/formatUtils';
+import { formatSeconds, extractHashtagsAndText, buildPostText } from '../../utils/formatUtils';
+import { durationWarning, getActivePreset } from '../../utils/campaignPresets';
 
 export interface RecommendedClipsTabProps {
   isActive: boolean;
@@ -103,6 +105,8 @@ export interface RecommendedClipsTabProps {
   leftPanelRef: React.RefObject<HTMLDivElement | null>;
   // Navigation
   setWorkflowTab: (tab: 'source' | 'clips' | 'clipper') => void;
+  onAutoFinish?: (count: number) => void;
+  isRendering?: boolean;
 }
 
 export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
@@ -179,6 +183,8 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
   leftPanelHeight,
   leftPanelRef,
   setWorkflowTab,
+  onAutoFinish,
+  isRendering,
 }) => {
   const { t } = useLanguage();
 
@@ -307,7 +313,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                     style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer', userSelect: 'none' }}
                     onClick={() => setShowHistory(h => !h)}
                   >
-                    <span style={{ fontSize: '1.4rem', color: 'var(--primary)', textShadow: '0 0 10px rgba(var(--primary-rgb), 0.7)', fontFamily: 'var(--font-mono)', fontWeight: 800 }}>&gt;_</span>
+                    <span style={{ fontSize: '1.4rem', color: 'var(--primary)', textShadow: 'none', fontFamily: 'var(--font-mono)', fontWeight: 800 }}></span>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -321,7 +327,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                           padding: '0.15rem 0.65rem',
                           borderRadius: 'var(--radius)',
                           border: '1px solid var(--primary)',
-                          boxShadow: '0 0 8px rgba(var(--primary-rgb), 0.35)'
+                          boxShadow: 'none'
                         }}>
                           {history.length}
                         </span>
@@ -379,7 +385,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         borderRadius: 'var(--radius)',
                         border: '1px solid #ff1e27',
                         animation: 'fadeIn 0.2s ease',
-                        boxShadow: '0 0 10px rgba(255, 30, 39, 0.25)'
+                        boxShadow: 'none'
                       }}>
                         <span style={{ fontSize: '0.74rem', color: '#ff1e27', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
                           <AlertTriangle size={13} color="#ff1e27" />
@@ -500,7 +506,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         borderRadius: 'var(--radius)',
                         border: '1px dashed rgba(255, 255, 255, 0.1)'
                       }}>
-                        <span style={{ fontSize: '1.75rem', display: 'block', marginBottom: '0.5rem', color: 'var(--primary)' }}>&gt;_</span>
+                        <span style={{ fontSize: '1.75rem', display: 'block', marginBottom: '0.5rem', color: 'var(--primary)' }}></span>
                         <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
                           {t.form.noHistoryMatch}
                         </p>
@@ -590,11 +596,11 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                       onClick={(e) => e.stopPropagation()}
                                       style={{ color: '#00ff66', textDecoration: 'none', opacity: 0.9, fontWeight: 600 }}
                                     >
-                                      -&gt; Google Drive
+                                      Google Drive
                                     </a>
                                   ) : entry.source_type === 'upload' ? (
                                     <span style={{ color: '#00e5ff', opacity: 0.9, fontWeight: 600 }}>
-                                      [+] Local Video
+                                      Local Video
                                     </span>
                                   ) : (
                                     <a
@@ -604,7 +610,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                       onClick={(e) => e.stopPropagation()}
                                       style={{ color: '#ff1e27', textDecoration: 'none', opacity: 0.9, fontWeight: 600 }}
                                     >
-                                      -&gt; YouTube
+                                      YouTube
                                     </a>
                                   )}
                                 </div>
@@ -801,7 +807,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                               fontWeight: 600,
                               width: 'fit-content'
                             }}>
-                              <span className="spinner-icon" style={{ fontSize: '0.75rem' }}>[~]</span>
+                              <span className="spinner-icon" style={{ fontSize: '0.75rem' }}>↻</span>
                               <span>{aiStage || t.loading.step3Label}</span>
                             </div>
                             <span className="step-subtext" style={{ color: 'var(--text-secondary)', lineHeight: 1.4 }}>
@@ -846,7 +852,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
 
                             <div>
                               <div className="ai-stage-title">
-                                <span style={{ animation: 'spin 2.5s linear infinite', display: 'inline-block' }}>[AI]</span>
+                                <span style={{ animation: 'spin 2.5s linear infinite', display: 'inline-block' }}>✦</span>
                                 <span>{aiStage || t.loading.synthesizingHighlights}</span>
                               </div>
                             </div>
@@ -877,7 +883,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                   </div>
 
                   <div style={{ marginTop: '1.75rem', textAlign: 'center', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                    <span className="pulsing-text">[SYS] {loadingDetails}</span>
+                    <span className="pulsing-text">{loadingDetails}</span>
                   </div>
 
                   {/* Cancel button & Yellow Warning row */}
@@ -908,7 +914,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         alignItems: 'center',
                         gap: '0.45rem',
                         transition: 'all 0.2s ease',
-                        boxShadow: '0 0 10px rgba(255, 30, 39, 0.15)'
+                        boxShadow: 'none'
                       }}
                       onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,30,39,0.2)'; e.currentTarget.style.borderColor = '#ff1e27'; }}
                       onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,30,39,0.08)'; e.currentTarget.style.borderColor = 'rgba(255,30,39,0.4)'; }}
@@ -953,7 +959,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                       <h2 style={{ fontSize: '1.25rem', lineHeight: 1.3 }}>{result.title}</h2>
 
                       <div className="video-wrapper" style={{ position: 'relative' }}>
-                        {(result.video_url || result.source_type === 'upload' || result.source_type === 'gdrive' || result.video_id?.startsWith('upload_') || result.video_id?.startsWith('gdrive_')) ? (
+                        {(result.video_url || result.source_type === 'upload' || (result.source_type === 'gdrive' || result.source_type === 'tiktok' || result.source_type === 'instagram') || result.video_id?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(result.video_id ?? '')) ? (
                           <video
                             key={`direct-player-${result.video_id}`}
                             ref={directVideoPlayerRef}
@@ -1317,6 +1323,14 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 500 }}>{t.results.sortLabel(sortBy.toUpperCase())}</span>
                       </div>
 
+                      {onAutoFinish && (
+                        <AutoFinishBar
+                          totalClips={(result.clips || []).length}
+                          disabled={isRendering}
+                          onAutoFinish={onAutoFinish}
+                        />
+                      )}
+
                       {/* Analysis Metadata Info Bar */}
                       <div style={{
                         display: 'flex',
@@ -1414,7 +1428,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                 alignItems: 'center',
                                 gap: '0.3rem',
                                 transition: 'var(--transition-smooth)',
-                                boxShadow: (result.clips || []).every(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]) ? '0 0 8px rgba(255, 51, 102, 0.25)' : '0 0 8px rgba(176, 38, 255, 0.25)'
+                                boxShadow: (result.clips || []).every(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`]) ? 'none' : 'none'
                               }}
                             >
                               {(result.clips || []).every(clip => !!markedClips[`${clip.start_time}_${clip.end_time}`])
@@ -1527,6 +1541,10 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                       {formatSeconds(clip.start_time)} - {formatSeconds(clip.end_time)}
                                     </span>
                                     <span>{t.results.durationLabel(formatSeconds(clip.end_time - clip.start_time))}</span>
+                                    {(() => {
+                                      const w = durationWarning(clip.end_time - clip.start_time, getActivePreset());
+                                      return w ? <span className="timestamp-pill" style={{ color: '#f59e0b' }}>{w === 'too_short' ? t.campaign.tooShort : t.campaign.tooLong}</span> : null;
+                                    })()}
                                     {clip.hook_time !== undefined && (
                                       <span
                                         onClick={(e) => {
@@ -1581,7 +1599,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                       padding: '0.15rem 0.4rem',
                                       borderRadius: 'var(--radius)',
                                       border: '1px solid var(--primary)',
-                                      boxShadow: '0 0 6px rgba(var(--primary-rgb), 0.3)'
+                                      boxShadow: 'none'
                                     }}>
                                       {t.results.markedBadge}
                                     </div>
@@ -1622,16 +1640,11 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                     </div>
                                   )}
                                   {clip.caption_suggestion && (
-                                    <div className="suggestion-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                                    <div className="suggestion-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                                       <div style={{ flex: 1 }}>
                                         <span className="suggestion-label">{t.results.captionPrefix}</span>{' '}
-                                        <span className="suggestion-value">
-                                          {(() => {
-                                            const lowercaseHashtags = (clip.hashtag_suggestion || '').toLowerCase();
-                                            if (!lowercaseHashtags) return clip.caption_suggestion;
-                                            if (String(clip.caption_suggestion || '').toLowerCase().includes(lowercaseHashtags)) return clip.caption_suggestion;
-                                            return `${clip.caption_suggestion} ${lowercaseHashtags}`;
-                                          })()}
+                                        <span className="suggestion-value" style={{ whiteSpace: 'pre-line' }}>
+                                          {buildPostText(clip.caption_suggestion, clip.hashtag_suggestion)}
                                         </span>
                                       </div>
                                       <button
@@ -1639,19 +1652,12 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                         className="copy-mini-btn"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          const captionText = (() => {
-                                            const caption = clip.caption_suggestion || '';
-                                            const lowercaseHashtags = (clip.hashtag_suggestion || '').toLowerCase();
-                                            if (!lowercaseHashtags) return caption;
-                                            if (String(caption).toLowerCase().includes(lowercaseHashtags)) return caption;
-                                            return `${caption} ${lowercaseHashtags}`;
-                                          })();
-                                          handleCopyText(captionText, 'Caption');
+                                          handleCopyText(buildPostText(clip.caption_suggestion, clip.hashtag_suggestion), 'Caption');
                                         }}
                                         title={t.results.copyCaptionTooltip}
-                                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.25rem', whiteSpace: 'nowrap' }}
                                       >
-                                        <Copy size={12} />
+                                        <Copy size={12} /> {t.results.copyPostReady}
                                       </button>
                                     </div>
                                   )}
@@ -1857,16 +1863,16 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
             {/* If no video selected and no history in Tab 02 */}
             {!result && history.length === 0 && (
               <div className="glass-panel" style={{ padding: '3.5rem 2rem', textAlign: 'center', borderRadius: 'var(--radius)', background: 'var(--bg-surface)', border: '1px solid var(--border-color)' }}>
-                <span style={{ fontSize: '2rem', color: 'var(--primary)', display: 'block', marginBottom: '1rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}>&gt;_</span>
+                <span style={{ fontSize: '2rem', color: 'var(--primary)', display: 'block', marginBottom: '1rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}></span>
                 <h3 style={{ fontSize: '1.1rem', color: '#fff', marginBottom: '0.5rem', fontWeight: 600 }}>Belum Ada Klip yang Dianalisis</h3>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>Silakan masukkan URL YouTube, link Google Drive, atau unggah video di Tab 01 // SOURCE.</p>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>Silakan masukkan URL YouTube, link Google Drive, atau unggah video di tab Sumber.</p>
                 <button
                   type="button"
                   className="glowing-btn"
                   onClick={() => setWorkflowTab('source')}
                   style={{ padding: '0.65rem 1.6rem', borderRadius: 'var(--radius)', background: 'var(--primary)', color: '#000', fontWeight: 700 }}
                 >
-                  [ 01 // KE TAB SUMBER ]
+                  Ke tab Sumber
                 </button>
               </div>
             )}

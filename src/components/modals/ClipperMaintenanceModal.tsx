@@ -22,7 +22,7 @@ export const ClipperMaintenanceModal: React.FC<ClipperMaintenanceModalProps> = (
           maxWidth: '520px',
           background: '#0a0910',
           border: '1.5px solid #d946ef',
-          boxShadow: '0 0 35px rgba(217, 70, 239, 0.35)',
+          boxShadow: 'none',
           textAlign: 'left',
         }}
       >
@@ -100,7 +100,7 @@ export const ClipperMaintenanceModal: React.FC<ClipperMaintenanceModalProps> = (
               fontWeight: 700,
             }}
           >
-            [ Mengerti, Buka Tab 02 ]
+            Mengerti, buka tab 02
           </button>
         </div>
       </div>

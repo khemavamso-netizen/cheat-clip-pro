@@ -56,7 +56,7 @@ export class ErrorBoundary extends Component<Props, State> {
               padding: '2.5rem 2rem',
               maxWidth: '680px',
               width: '100%',
-              boxShadow: '0 0 30px rgba(255, 30, 39, 0.28)',
+              boxShadow: 'none',
               position: 'relative',
             }}
           >
@@ -132,7 +132,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   alignItems: 'center',
                   gap: '0.5rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: '0 0 10px rgba(var(--primary-rgb), 0.3)',
+                  boxShadow: 'none',
                 }}
               >
                 <RefreshCw size={14} /> Pulihkan Tampilan
@@ -153,7 +153,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   alignItems: 'center',
                   gap: '0.5rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: '0 0 12px rgba(255, 30, 39, 0.45)',
+                  boxShadow: 'none',
                 }}
               >
                 <RotateCw size={14} /> Muat Ulang Halaman

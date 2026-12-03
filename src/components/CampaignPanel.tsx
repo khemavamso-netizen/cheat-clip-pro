@@ -1,0 +1,122 @@
+import { useState } from 'react';
+import { useLanguage } from '../locales';
+import type { CampaignPreset } from '../utils/campaignPresets';
+import {
+  loadPresets, savePresets, getActiveId, setActiveId, newPreset,
+} from '../utils/campaignPresets';
+
+const MAX_LOGO_BYTES = 600 * 1024;
+
+export function CampaignPanel({ disabled }: { disabled?: boolean }) {
+  const { t } = useLanguage();
+  const c = t.campaign;
+  const [presets, setPresets] = useState<CampaignPreset[]>(() => loadPresets());
+  const [activeId, setActive] = useState<string>(() => {
+    const id = getActiveId();
+    return loadPresets().some((p) => p.id === id) ? id : '';
+  });
+  const [draft, setDraft] = useState<CampaignPreset | null>(null);
+  const [error, setError] = useState('');
+
+  const select = (id: string) => { setActive(id); setActiveId(id); };
+
+  const persist = (list: CampaignPreset[]) => {
+    if (!savePresets(list)) { setError(c.storageFull); return false; }
+    setPresets(list); setError(''); return true;
+  };
+
+  const save = () => {
+    if (!draft) return;
+    const d = { ...draft, name: draft.name.trim() || c.untitled };
+    const exists = presets.some((p) => p.id === d.id);
+    const list = exists ? presets.map((p) => (p.id === d.id ? d : p)) : [...presets, d];
+    if (persist(list)) { select(d.id); setDraft(null); }
+  };
+
+  const remove = () => {
+    if (!draft) return;
+    if (!window.confirm(c.confirmDelete)) return;
+    if (persist(presets.filter((p) => p.id !== draft.id))) {
+      if (activeId === draft.id) select('');
+      setDraft(null);
+    }
+  };
+
+  const onLogo = (file?: File) => {
+    if (!file || !draft) return;
+    if (file.size > MAX_LOGO_BYTES) { setError(c.logoTooBig); return; }
+    const reader = new FileReader();
+    reader.onload = () => { setError(''); setDraft((d) => (d ? { ...d, logoDataUrl: String(reader.result) } : d)); };
+    reader.readAsDataURL(file);
+  };
+
+  const num = (v: string) => (v.trim() === '' ? null : Math.max(0, Number(v)) || null);
+  const field = { display: 'flex', flexDirection: 'column' as const, gap: '0.35rem' };
+  const lbl = { fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' };
+
+  return (
+    <div className="campaign-panel" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+      <label style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+        {c.title} <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 400 }}>{t.form.optional}</span>
+      </label>
+      <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <select className="form-input" style={{ height: '42px', flex: 1 }} value={activeId}
+          onChange={(e) => select(e.target.value)} disabled={disabled}>
+          <option value="">{c.none}</option>
+          {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <button type="button" className="pill-btn" disabled={disabled} onClick={() => setDraft(newPreset())}>{c.new}</button>
+        {activeId && (
+          <button type="button" className="pill-btn" disabled={disabled}
+            onClick={() => setDraft({ ...(presets.find((p) => p.id === activeId) as CampaignPreset) })}>{c.edit}</button>
+        )}
+      </div>
+      {error && <span style={{ color: 'var(--danger, #f87171)', fontSize: '0.75rem' }}>{error}</span>}
+
+      {draft && (
+        <div className="campaign-editor" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.75rem', border: '1px solid var(--border, #333)', borderRadius: 10 }}>
+          <div style={field}><span style={lbl}>{c.name}</span>
+            <input className="form-input" value={draft.name} placeholder={c.namePlaceholder}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></div>
+          <div style={field}><span style={lbl}>{c.brief}</span>
+            <textarea className="form-input" rows={5} maxLength={3000} value={draft.brief} placeholder={c.briefPlaceholder}
+              onChange={(e) => setDraft({ ...draft, brief: e.target.value })} /></div>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <div style={{ ...field, flex: 1 }}><span style={lbl}>{c.minDuration}</span>
+              <input className="form-input" type="number" min={0} max={600} value={draft.minDuration ?? ''}
+                onChange={(e) => setDraft({ ...draft, minDuration: num(e.target.value) })} /></div>
+            <div style={{ ...field, flex: 1 }}><span style={lbl}>{c.maxDuration}</span>
+              <input className="form-input" type="number" min={0} max={600} value={draft.maxDuration ?? ''}
+                onChange={(e) => setDraft({ ...draft, maxDuration: num(e.target.value) })} /></div>
+          </div>
+          <div style={field}><span style={lbl}>{c.hashtags}</span>
+            <input className="form-input" value={draft.hashtags} placeholder="#brand #campaign"
+              onChange={(e) => setDraft({ ...draft, hashtags: e.target.value })} /></div>
+          <div style={field}><span style={lbl}>{c.tagAccounts}</span>
+            <input className="form-input" value={draft.tagAccounts} placeholder="@brand @clippo.id"
+              onChange={(e) => setDraft({ ...draft, tagAccounts: e.target.value })} /></div>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <div style={{ ...field, flex: 3 }}><span style={lbl}>{c.ctaText}</span>
+              <input className="form-input" value={draft.ctaText} maxLength={80} placeholder={c.ctaPlaceholder}
+                onChange={(e) => setDraft({ ...draft, ctaText: e.target.value })} /></div>
+            <div style={{ ...field, flex: 1 }}><span style={lbl}>{c.ctaSeconds}</span>
+              <input className="form-input" type="number" min={1} max={10} step={0.5} value={draft.ctaSeconds}
+                onChange={(e) => setDraft({ ...draft, ctaSeconds: Math.min(10, Math.max(1, Number(e.target.value) || 3)) })} /></div>
+          </div>
+          <div style={field}><span style={lbl}>{c.logo}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              {draft.logoDataUrl && <img src={draft.logoDataUrl} alt="" style={{ height: 36, borderRadius: 6 }} />}
+              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => onLogo(e.target.files?.[0])} />
+              {draft.logoDataUrl && <button type="button" className="pill-btn" onClick={() => setDraft({ ...draft, logoDataUrl: undefined })}>{c.removeLogo}</button>}
+            </div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{c.logoHint}</span></div>
+          <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+            {presets.some((p) => p.id === draft.id) && <button type="button" className="pill-btn" onClick={remove}>{c.delete}</button>}
+            <button type="button" className="pill-btn" onClick={() => { setDraft(null); setError(''); }}>{c.cancel}</button>
+            <button type="button" className="pill-btn active" onClick={save}>{c.save}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

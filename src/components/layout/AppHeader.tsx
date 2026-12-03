@@ -62,11 +62,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             <div className="header-logo">
               <div>
                 <div className="logo-title-row">
-                  <span className="prompt-marker">&gt;_</span>
-                  <h1 className="logo-title">CHEAT CLIP PRO</h1>
+                                    <h1 className="logo-title">Cheat Clip Pro</h1>
                   <span className="status-dot" title="Online" />
                 </div>
-                <p className="header-subtitle">&gt; {t.header.subtitle}</p>
+                <p className="header-subtitle">{t.header.subtitle}</p>
               </div>
             </div>
             <div className="header-nav">

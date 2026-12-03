@@ -98,7 +98,7 @@
   height: 8px;
   border-radius: var(--radius-full);
   background: var(--primary);
-  box-shadow: 0 0 6px var(--primary-glow);
+  box-shadow: none;
 }
 
 .boxClip {

@@ -1,7 +1,42 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { requestWakeLock, releaseWakeLock, isMobileDevice } from '../utils/deviceUtils';
 import { hasStoredCookies, getStoredCookies } from '../utils/cookieUtils';
-import { buildCaptionChunksForClip } from '../services/captionUtils';
+import { getActivePreset, uploadPresetLogo } from '../utils/campaignPresets';
+import { buildCaptionChunksForClip, buildCaptionChunksFromWords, type CaptionChunk } from '../services/captionUtils';
+
+/** Asks the backend to locate the speaker in ONE clip file (multi-frame detection); null when unavailable. */
+async function fetchClipFaceBox(sourceUrl: string, facecamPosition: string, streamerPreset: string) {
+  if (!sourceUrl || sourceUrl.startsWith('blob:')) return null;
+  try {
+    const res = await fetch('/api/clip-face', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_url: sourceUrl, facecam_position: facecamPosition, streamer_preset: streamerPreset }),
+    });
+    if (!res.ok) return null;
+    const box = await res.json();
+    return box && box.found && typeof box.cx === 'number' ? box : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the backend for Whisper word timings of one clip window; returns [] when unavailable. */
+async function fetchClipWordChunks(sourceUrl: string, windowStart: number, duration: number, clipStart: number): Promise<CaptionChunk[]> {
+  if (!sourceUrl || sourceUrl.startsWith('blob:') || duration <= 0) return [];
+  try {
+    const res = await fetch('/api/clip-words', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_url: sourceUrl, start_time: windowStart, duration }),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.words) && data.words.length ? buildCaptionChunksFromWords(data.words, clipStart) : [];
+  } catch {
+    return [];
+  }
+}
 import { renderClipWebCodecs, isWebCodecsGpuSupported } from '../services/webcodecsRenderer';
 import { renderClipClientSide, triggerBrowserDownload } from '../services/clientRenderer';
 import type { RenderSettings, BatchRenderProgress, SourcePrepProgress, AnalyzeResponse } from '../types';
@@ -18,6 +53,23 @@ export interface UseBatchRenderProps {
     actionType: 'render' | 'download';
     onProceed: () => void;
   }>>;
+  /** Short user-facing notice (toast), e.g. when the render engine is switched automatically. */
+  notify?: (message: string) => void;
+}
+
+/**
+ * Features only the server (FFmpeg) renderer implements. When any is on, the browser renderers
+ * would silently drop it, so the render is routed to the server instead.
+ */
+function serverOnlyFeatures(settings: RenderSettings): string[] {
+  const out: string[] = [];
+  if (settings.removePauses || settings.removeFillers) out.push('jump cuts');
+  if (settings.punchZoom) out.push('zoom');
+  if (settings.audioCleanup && settings.audioCleanup !== 'off') out.push('voice cleanup');
+  if (settings.selectedClips?.some(c => Array.isArray(c.segments) && c.segments.length >= 2)) out.push('montage');
+  const campaign = getActivePreset();
+  if (campaign?.ctaText?.trim() || campaign?.logoDataUrl) out.push('campaign CTA/logo');
+  return out;
 }
 
 export function useBatchRender({
@@ -28,6 +80,7 @@ export function useBatchRender({
   loading,
   isCurrentVideoYouTube,
   setCookieWarningState,
+  notify,
 }: UseBatchRenderProps) {
 
   const [batchProgress, setBatchProgress] = useState<BatchRenderProgress | null>(null);
@@ -141,7 +194,18 @@ export function useBatchRender({
 
     setIsLaunchingRender(true);
 
-    const isClientMode = !isMobileDevice() && (
+    // Server-only features (jump cuts, zoom, voice cleanup, montage, campaign CTA/logo) need the FFmpeg renderer.
+    // A video opened straight from disk only exists in this browser, so it cannot move to the server.
+    const needsServer = serverOnlyFeatures(settings);
+    const browserOnlySource = sourceMode === 'upload' && Boolean(uploadedVideoFile);
+    const forceServer = needsServer.length > 0 && !browserOnlySource;
+    if (needsServer.length > 0) {
+      notify?.(forceServer
+        ? `Render dipindah ke server agar ${needsServer.join(', ')} ikut diterapkan.`
+        : `Video lokal dirender di browser: ${needsServer.join(', ')} tidak diterapkan.`);
+    }
+
+    const isClientMode = !forceServer && !isMobileDevice() && (
       settings.renderEngine === 'client' ||
       settings.hardwareAccel === 'browser_wasm' ||
       settings.hardwareAccel === 'client_gpu' ||
@@ -169,7 +233,7 @@ export function useBatchRender({
             detail: 'Video lokal siap diproses',
           });
           isMasterReady = true;
-        } else if (result.source_type === 'upload' || result.video_id?.startsWith('upload_') || result.video_id?.startsWith('gdrive_')) {
+        } else if (result.source_type === 'upload' || result.video_id?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(result.video_id ?? '')) {
           setSourcePrepProgress({
             status: 'ready',
             progress_percent: 100,
@@ -389,7 +453,7 @@ export function useBatchRender({
                 } : c)
               };
             });
-          } else if (result.source_type === 'upload' || result.video_id?.startsWith('upload_') || result.video_id?.startsWith('gdrive_')) {
+          } else if (result.source_type === 'upload' || result.video_id?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(result.video_id ?? '')) {
             rawSourceUrl = `/api/video/${result.video_id}`;
             setBatchProgress(prev => {
               if (!prev) return prev;
@@ -440,7 +504,7 @@ export function useBatchRender({
                     consecutiveNetworkFailures++;
                     if (consecutiveNetworkFailures > 5) {
                       clearInterval(pollInterval);
-                      reject(new Error('Koneksi terputus saat mengambil video sumber. Silakan klik [~] Retry untuk mencoba lagi.'));
+                      reject(new Error('Koneksi terputus saat mengambil video sumber. Silakan klik Retry untuk mencoba lagi.'));
                     }
                     return;
                   }
@@ -449,7 +513,7 @@ export function useBatchRender({
                     consecutiveNetworkFailures++;
                     if (consecutiveNetworkFailures > 5) {
                       clearInterval(pollInterval);
-                      reject(new Error('Gagal memeriksa status unduhan video sumber. Silakan klik [~] Retry.'));
+                      reject(new Error('Gagal memeriksa status unduhan video sumber. Silakan klik Retry.'));
                     }
                     return;
                   }
@@ -512,6 +576,13 @@ export function useBatchRender({
             };
           });
 
+          // Frame THIS clip on its own speaker (server multi-frame detection on the clip file), unless the
+          // user set a manual crop. Falls back to the Studio preview's box.
+          const clipIsOwnFile = !(sourceMode === 'upload' && uploadedVideoFile) && rawSourceUrl.includes('_raw');
+          const clipFaceBox = (settings.cropXPercent == null && clipIsOwnFile)
+            ? (await fetchClipFaceBox(rawSourceUrl, settings.facecamPosition || 'auto', settings.streamerPreset || 'none')) ?? settings.faceBox
+            : settings.faceBox;
+
           // Step 3: Render in client browser via GPU Hardware Encoder (WebCodecs) or WASM
           let blob: Blob;
           const useWebCodecsGpu = (settings.hardwareAccel === 'client_gpu' || (!settings.hardwareAccel && isWebCodecsGpuSupported())) && isWebCodecsGpuSupported();
@@ -519,12 +590,19 @@ export function useBatchRender({
           if (useWebCodecsGpu) {
             try {
               const isPreTrimmed = !(sourceMode === 'upload' && uploadedVideoFile);
-              const clipChunks = buildCaptionChunksForClip(
-                result.transcript,
-                clip.start_time,
-                clip.end_time,
-                clip.transcript
-              );
+              // Prefer real acoustic word timings (Whisper on the clip audio, same as the server renderer).
+              // Fall back to estimating from subtitle lines only if that is unavailable.
+              let clipChunks = settings.subtitlesEnabled
+                ? await fetchClipWordChunks(rawSourceUrl, isPreTrimmed ? 0 : clip.start_time, clip.end_time - clip.start_time, clip.start_time)
+                : [];
+              if (!clipChunks.length) {
+                clipChunks = buildCaptionChunksForClip(
+                  result.transcript,
+                  clip.start_time,
+                  clip.end_time,
+                  clip.transcript
+                );
+              }
 
               blob = await renderClipWebCodecs({
                 videoSourceUrl: rawSourceUrl,
@@ -551,7 +629,7 @@ export function useBatchRender({
                 streamerPreset: settings.streamerPreset,
                 safeZone: settings.safeZone || 'off',
                 facecamPosition: settings.facecamPosition || 'auto',
-                faceBox: settings.faceBox,
+                faceBox: clipFaceBox,
                 cropXPercent: settings.cropXPercent,
                 watermarkEnabled: settings.watermarkEnabled,
                 watermarkType: settings.watermarkType,
@@ -598,7 +676,7 @@ export function useBatchRender({
                 backgroundStyle: settings.backgroundStyle as any,
                 streamerPreset: settings.streamerPreset,
                 facecamPosition: settings.facecamPosition || 'auto',
-                faceBox: settings.faceBox,
+                faceBox: clipFaceBox,
                 cropXPercent: settings.cropXPercent,
                 titleText: (clip as any).formatted_title || settings.titleText || (clip.title_suggestion || clip.title),
                 fileName: `${filename}.mp4`,
@@ -635,7 +713,7 @@ export function useBatchRender({
               backgroundStyle: settings.backgroundStyle as any,
               streamerPreset: settings.streamerPreset,
               facecamPosition: settings.facecamPosition || 'auto',
-              faceBox: settings.faceBox,
+              faceBox: clipFaceBox,
               cropXPercent: settings.cropXPercent,
               titleText: (clip as any).formatted_title || settings.titleText || (clip.title_suggestion || clip.title),
               fileName: `${filename}.mp4`,
@@ -733,7 +811,7 @@ export function useBatchRender({
 
         let errorMsg = clientErr?.message || 'Client-side rendering error';
         if (errorMsg.includes('Failed to fetch') || errorMsg.includes('NetworkError') || errorMsg.includes('Load failed')) {
-          errorMsg = 'Koneksi ke backend server terputus saat merender. Silakan klik [~] Retry untuk mencoba kembali.';
+          errorMsg = 'Koneksi ke backend server terputus saat merender. Silakan klik Retry untuk mencoba kembali.';
         }
         setBatchProgress(prev => {
           if (!prev) return prev;
@@ -749,6 +827,13 @@ export function useBatchRender({
       }
     }
 
+    // Active campaign: CTA text at the end of the clip + logo as watermark (when no watermark is set)
+    const campaign = getActivePreset();
+    let campaignLogoPath: string | null = null;
+    if (campaign?.logoDataUrl && !settings.watermarkEnabled) {
+      campaignLogoPath = await uploadPresetLogo(campaign);
+    }
+
     try {
       const userCookies = getStoredCookies();
       const resp = await fetch('/api/render-batch', {
@@ -757,7 +842,7 @@ export function useBatchRender({
         body: JSON.stringify({
           video_url: (result.video_url && !result.video_url.startsWith('blob:'))
             ? result.video_url
-            : (result.video_id?.startsWith('upload_') || result.video_id?.startsWith('gdrive_'))
+            : (result.video_id?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(result.video_id ?? ''))
               ? `/api/video/${result.video_id}`
               : url || `https://www.youtube.com/watch?v=${result.video_id}`,
           video_id: result.video_id,
@@ -769,6 +854,11 @@ export function useBatchRender({
             enable_face_tracking: settings.enableFaceTracking,
             streamer_preset: settings.streamerPreset,
             safe_zone: settings.safeZone || 'off',
+            remove_pauses: !!settings.removePauses,
+            remove_fillers: !!settings.removeFillers,
+            punch_zoom: !!settings.punchZoom,
+            zoom_strength: settings.zoomStrength ?? 1.12,
+            audio_cleanup: settings.audioCleanup || 'off',
             facecam_position: settings.facecamPosition || 'auto',
             title_text: settings.titleText,
             title_prefix: settings.titlePrefix || '',
@@ -806,9 +896,11 @@ export function useBatchRender({
             // Raw Voice Audio Boost
             original_audio_volume: settings.originalAudioVolume !== undefined ? settings.originalAudioVolume : 100.0,
             // Watermark
-            watermark_enabled: settings.watermarkEnabled || false,
-            watermark_type: settings.watermarkType || 'image',
-            watermark_file_path: settings.watermarkFilePath || null,
+            watermark_enabled: settings.watermarkEnabled || !!campaignLogoPath,
+            watermark_type: campaignLogoPath ? 'image' : (settings.watermarkType || 'image'),
+            watermark_file_path: campaignLogoPath || settings.watermarkFilePath || null,
+            cta_text: campaign?.ctaText?.trim() || null,
+            cta_seconds: campaign?.ctaSeconds ?? 3,
             watermark_text: settings.watermarkText || null,
             watermark_size: settings.watermarkSize !== undefined ? settings.watermarkSize : 20.0,
             watermark_opacity: settings.watermarkOpacity !== undefined ? settings.watermarkOpacity : 80.0,

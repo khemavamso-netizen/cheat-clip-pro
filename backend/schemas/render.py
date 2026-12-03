@@ -61,6 +61,17 @@ class RenderSettingsModel(BaseModel):
     render_mode: Optional[str] = "separate"  # "separate" | "merged"
     compilation_title: Optional[str] = None
 
+    # Editing options (2026 clipper analysis). All off by default, so existing clients behave as before.
+    remove_pauses: bool = False        # shorten dead air between words (jump cuts)
+    remove_fillers: bool = False       # cut hesitation sounds (eh, um, anu, ...)
+    punch_zoom: bool = False           # alternating punch-in zoom at cuts / emphasis words
+    zoom_strength: float = 1.12        # 1.02 - 1.40
+    audio_cleanup: str = "off"         # off | light | strong
+
+    # Campaign rules: call-to-action shown at the end of every clip (logo uses the normal watermark settings)
+    cta_text: Optional[str] = None
+    cta_seconds: float = 3.0
+
     @model_validator(mode="after")
     def _force_portrait_for_full_bleed_layouts(self):
         # The new podcast / screen-bubble layouts have their own geometry and ignore the aspect-ratio selector.

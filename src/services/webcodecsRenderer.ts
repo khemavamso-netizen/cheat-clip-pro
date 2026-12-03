@@ -35,7 +35,8 @@ export interface WebCodecsRenderOptions {
   // Platform UI safe zone (title / subtitle are kept out of the top & bottom UI bands). 'off' = disabled.
   safeZone?: SafeZoneOption;
   facecamPosition?: string;
-  faceBox?: { found?: boolean; cx: number; cy: number; w?: number; h?: number };
+  /** `shots`: per-shot speaker centres (file-local seconds) for multi-camera clips; the 9:16 crop follows them. */
+  faceBox?: { found?: boolean; cx: number; cy: number; w?: number; h?: number; shots?: { start: number; end: number; cx: number }[] };
   cropXPercent?: number;
   // Watermark
   watermarkEnabled?: boolean;
@@ -254,7 +255,8 @@ function drawCaptionsOnCanvas(
   for (let i = 0; i < chunks.length; i++) {
     const c = chunks[i];
     const nxt = chunks[i + 1];
-    const bridgeEnd = nxt ? nxt.start : (c.end + 2.0);
+    // Keep a phrase on screen briefly after it is spoken, but never through a long pause
+    const bridgeEnd = nxt ? Math.min(nxt.start, c.end + 0.6) : (c.end + 0.6);
     if (currentTime >= (c.start - 0.05) && currentTime < bridgeEnd) {
       activeChunk = c;
       break;
@@ -262,7 +264,7 @@ function drawCaptionsOnCanvas(
   }
 
   // Frame 0 intro caption visibility
-  if (!activeChunk && currentTime < chunks[0].start && (chunks[0].start - currentTime) <= 5.0) {
+  if (!activeChunk && currentTime < chunks[0].start && (chunks[0].start - currentTime) <= 0.3) {
     activeChunk = chunks[0];
   }
 
@@ -426,7 +428,10 @@ function drawCaptionsOnCanvas(
     return;
   }
 
-  // 5. Draw each word with bouncing pop scale on the active word
+  // 5. Draw each word with bouncing pop scale on the active word.
+  // The active word grows up to 16%, so reserve that room in the gaps (fixed, so the line never jitters).
+  const popGap = spaceWidth + Math.max(...wordMetrics) * 0.09;
+  currentX = centerX - (wordMetrics.reduce((a, b) => a + b, 0) + (formattedWords.length - 1) * popGap) / 2;
   for (let i = 0; i < formattedWords.length; i++) {
     const wordText = formattedWords[i];
     const wordWidth = wordMetrics[i];
@@ -472,7 +477,7 @@ function drawCaptionsOnCanvas(
 
     ctx.restore();
 
-    currentX += wordWidth + spaceWidth;
+    currentX += wordWidth + popGap;
   }
 
   ctx.restore();
@@ -840,6 +845,12 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
   }
   fcx = Math.max(0.08, Math.min(0.92, fcx));
   fcy = Math.max(0.08, Math.min(0.92, fcy));
+  const shotList = cropXPercent === undefined && Array.isArray(effectiveFaceBox?.shots) ? effectiveFaceBox!.shots! : [];
+  const cxAt = (sec: number): number => {
+    if (!shotList.length) return fcx;
+    const shot = shotList.find(s => sec < s.end) ?? shotList[shotList.length - 1];
+    return Math.max(0.08, Math.min(0.92, shot.cx));
+  };
 
   // 4. Extract audio data if AudioEncoder is available
   if (onProgress) onProgress(12, 'Preparing audio tracks...');
@@ -1220,7 +1231,7 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
       } else if (aspectRatio === '9:16') {
         const cropW = Math.min(video.videoWidth, video.videoHeight * (9 / 16));
         const cropH = video.videoHeight;
-        const cropX = Math.max(0, Math.min(video.videoWidth - cropW, video.videoWidth * fcx - cropW / 2));
+        const cropX = Math.max(0, Math.min(video.videoWidth - cropW, video.videoWidth * cxAt(currentSec) - cropW / 2));
         const cropY = 0;
         ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, 1080, 1920);
       } else if (aspectRatio === '1:1') {

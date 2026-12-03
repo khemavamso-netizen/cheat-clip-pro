@@ -34,7 +34,7 @@
 .history-search-input:focus {
   border-color: var(--primary);
   background: #0d0c14;
-  box-shadow: 0 0 12px var(--primary-glow);
+  box-shadow: none;
 }
 
 .history-entry-card {
@@ -74,7 +74,7 @@
   font-size: 0.88rem;
   padding: 0.75rem 1.75rem;
   cursor: pointer;
-  box-shadow: 0 0 16px var(--primary-glow);
+  box-shadow: none;
   transition: var(--transition-smooth);
   display: inline-flex;
   align-items: center;
@@ -91,7 +91,7 @@
   background: var(--primary-hover);
   border: 1.5px solid #ffffff !important;
   color: #000000;
-  box-shadow: 0 0 24px rgba(255, 71, 255, 0.9), 0 0 10px rgba(255, 255, 255, 0.6);
+  box-shadow: none;
 }
 
 .glowing-btn:active:not(:disabled) {
@@ -123,7 +123,7 @@
 .form-input:focus {
   outline: none;
   border-color: var(--primary) !important;
-  box-shadow: 0 0 10px rgba(var(--primary-rgb), 0.25) !important;
+  box-shadow: none;
 }
 
 .form-input.input-error-highlight {
@@ -175,7 +175,7 @@
 .duration-btn.active {
   background: rgba(var(--primary-rgb), 0.15) !important;
   color: #ffffff !important;
-  box-shadow: 0 0 12px rgba(var(--primary-rgb), 0.45) !important;
+  box-shadow: none;
   border: 1px solid var(--primary) !important;
 }
 
@@ -234,7 +234,7 @@
 .step-item.active .step-circle {
   border-color: var(--primary);
   color: var(--primary);
-  box-shadow: 0 0 10px rgba(168, 85, 247, 0.3);
+  box-shadow: none;
   animation: pulse-border 1.5s infinite;
 }
 
@@ -416,7 +416,7 @@
   background: rgba(255, 94, 58, 0.15);
   border-color: rgba(255, 94, 58, 0.4);
   color: var(--secondary);
-  box-shadow: 0 0 10px rgba(255, 94, 58, 0.2);
+  box-shadow: none;
 }
 
 .ai-subphase-pill.completed {

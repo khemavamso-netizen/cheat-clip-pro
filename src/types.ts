@@ -6,7 +6,7 @@ export interface HistoryEntry {
   analyzed_at: string;
   thumbnail: string;
   url: string;
-  source_type?: 'youtube' | 'upload' | 'gdrive' | 'twitch';
+  source_type?: 'youtube' | 'upload' | 'gdrive' | 'twitch' | 'tiktok' | 'instagram';
   video_url?: string;
   range_suffix?: string;
   summary?: string;
@@ -42,10 +42,13 @@ export interface ViralClip {
   hook_type?: HookType | '';
   /** What kind of clip it is (AI label, English enum code). */
   clip_format?: ClipFormat | '';
+  /** Montage (gap) clips only: 2-4 non-consecutive ranges in absolute source seconds. */
+  segments?: { start: number; end: number }[];
 }
 
 export type HookType = 'outcome_first' | 'expert_explainer' | 'contrarian' | 'specific_number' | 'imperative' | 'other';
-export type ClipFormat = 'hot_take' | 'reaction_moment' | 'micro_lesson' | 'story_moment' | 'highlight';
+export type ClipFormat = 'hot_take' | 'reaction_moment' | 'micro_lesson' | 'story_moment' | 'highlight' | 'montage';
+export type AudioCleanupLevel = 'off' | 'light' | 'strong';
 export type DurationPref = '15s' | '30s' | '60s' | '90s' | 'auto';
 
 export interface AnalyzeResponse {
@@ -58,7 +61,7 @@ export interface AnalyzeResponse {
   transcript?: TranscriptLine[];
   model?: string;
   video_url?: string;
-  source_type?: 'youtube' | 'upload' | 'gdrive' | 'twitch';
+  source_type?: 'youtube' | 'upload' | 'gdrive' | 'twitch' | 'tiktok' | 'instagram';
 }
 
 export type AspectRatioOption = '9:16' | '1:1' | '4:3' | '16:9' | '16:9_landscape';
@@ -101,7 +104,7 @@ export type SafeZoneOption = 'off' | 'tiktok' | 'reels' | 'shorts' | 'universal'
 export type FacecamPosition = 'auto' | 'bottom_right' | 'top_right' | 'bottom_left' | 'top_left' | 'center' | 'left' | 'right';
 export type FontSizeOption = 'small' | 'medium' | 'big' | 'custom';
 export type TextCaseOption = 'uppercase' | 'capitalize' | 'lowercase';
-export type HardwareAccelOption = 'auto' | 'nvenc' | 'amf' | 'qsv' | 'cpu' | 'browser_wasm' | 'client_gpu';
+export type HardwareAccelOption = 'auto' | 'nvenc' | 'amf' | 'qsv' | 'videotoolbox' | 'cpu' | 'browser_wasm' | 'client_gpu';
 
 export interface FontItem {
   name: string;
@@ -119,6 +122,7 @@ export interface HardwareAccelInfo {
     nvenc: boolean;
     amf: boolean;
     qsv: boolean;
+    videotoolbox?: boolean;
     cpu: boolean;
     recommended: string;
     gpu_name?: string | null;
@@ -165,6 +169,12 @@ export interface RenderSettings {
   subtitleCenterYPercent?: number;
   /** Keeps titles / captions out of the TikTok / Reels / Shorts UI bands (vertical margins only). */
   safeZone?: SafeZoneOption;
+  /** Editing options below are applied by the server (FFmpeg) renderer only. */
+  removePauses?: boolean;
+  removeFillers?: boolean;
+  punchZoom?: boolean;
+  zoomStrength?: number;
+  audioCleanup?: AudioCleanupLevel;
   selectedClips: ViralClip[];
   // Background Music
   bgmEnabled?: boolean;

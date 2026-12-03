@@ -25,7 +25,7 @@
 .bgm-upload-dropzone:hover {
   background: rgba(168, 85, 247, 0.06);
   border-color: rgba(168, 85, 247, 0.45);
-  box-shadow: 0 0 16px rgba(168, 85, 247, 0.15);
+  box-shadow: none;
 }
 
 .bgm-dropzone.drag-over,
@@ -33,7 +33,7 @@
   background: rgba(168, 85, 247, 0.14) !important;
   border-color: #c084fc !important;
   border-style: solid !important;
-  box-shadow: 0 0 24px rgba(168, 85, 247, 0.35) !important;
+  box-shadow: none;
   transform: scale(1.008);
 }
 
@@ -130,7 +130,7 @@
 .bgm-preview-btn:hover {
   background: var(--primary);
   border-color: var(--primary);
-  box-shadow: 0 0 10px var(--primary-glow);
+  box-shadow: none;
 }
 
 .bgm-remove-btn {
@@ -188,7 +188,7 @@
   font-weight: 800;
   letter-spacing: 0.03em;
   color: #ffffff;
-  text-shadow: 0 0 3px #000, 0 2px 4px rgba(0, 0, 0, 0.95);
+  text-shadow: none;
   padding: 3px 10px;
   border-radius: var(--radius);
   background: rgba(0, 0, 0, 0.45);

@@ -15,7 +15,7 @@
   line-height: 1;
   letter-spacing: -0.02em;
   user-select: none;
-  text-shadow: 0 0 10px rgba(var(--primary-rgb), 0.45);
+  text-shadow: none;
   margin-right: 0.1rem;
 }
 
@@ -53,7 +53,7 @@
   width: 8px;
   height: 8px;
   background: var(--primary);
-  box-shadow: 0 0 10px var(--primary);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -106,7 +106,7 @@
   background: rgba(34, 197, 94, 0.12);
   border: 1px solid rgba(34, 197, 94, 0.45);
   color: #4ade80;
-  box-shadow: 0 0 10px rgba(34, 197, 94, 0.15);
+  box-shadow: none;
 }
 
 .header-nav-btn.cookies-active:hover {
@@ -124,7 +124,7 @@
 
 .header-nav-btn.support-btn:hover {
   background: rgba(var(--primary-rgb), 0.18);
-  box-shadow: 0 0 12px rgba(var(--primary-rgb), 0.3);
+  box-shadow: none;
 }
 
 /* Cookie status indicator */
@@ -169,21 +169,21 @@
   color: var(--neon-green);
   background: rgba(0, 255, 102, 0.14);
   border: 1.5px solid var(--neon-green);
-  box-shadow: 0 0 8px rgba(0, 255, 102, 0.4);
+  box-shadow: none;
 }
 
 .virality-mini-badge.score-mid {
   color: var(--neon-cyan);
   background: rgba(0, 240, 255, 0.14);
   border: 1.5px solid var(--neon-cyan);
-  box-shadow: 0 0 8px rgba(0, 240, 255, 0.4);
+  box-shadow: none;
 }
 
 .virality-mini-badge.score-low {
   color: #ff1e27;
   background: rgba(255, 30, 39, 0.14);
   border: 1.5px solid #ff1e27;
-  box-shadow: 0 0 8px rgba(255, 30, 39, 0.4);
+  box-shadow: none;
 }
 
 /* Timestamp under mini-badge */
@@ -241,7 +241,7 @@
 
 .clip-dl-btn.state-idle:hover {
   background: rgba(0, 229, 255, 0.28);
-  box-shadow: 0 0 10px rgba(0, 229, 255, 0.4);
+  box-shadow: none;
   cursor: pointer;
 }
 
@@ -261,7 +261,7 @@
 
 .clip-dl-btn.state-ready:hover {
   background: rgba(0, 255, 102, 0.25);
-  box-shadow: 0 0 10px rgba(0, 255, 102, 0.35);
+  box-shadow: none;
   cursor: pointer;
 }
 
@@ -359,7 +359,7 @@
 .studio-tab-preview-title {
   color: var(--primary);
   font-weight: 800;
-  text-shadow: 0 0 10px var(--primary);
+  text-shadow: none;
 }
 
 .studio-tab-preview-name {

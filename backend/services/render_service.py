@@ -290,9 +290,17 @@ async def render_single_batch_clip(
         # Check if subtitles are actively enabled (must be enabled AND not set to style 'none')
         subtitles_active = bool(getattr(settings, "subtitles_enabled", True)) and (settings.caption_style != "none")
 
-        if subtitles_active or (display_title and settings.title_position != "none" and not skip_ass_title):
-            words = []
-            if subtitles_active:
+        # Editing: jump cuts / gap clips / punch-in zoom (all clip-local, see backend/video/edit_pipeline.py)
+        from backend.video.edit_pipeline import (
+            compute_keep_segments, compute_zoom_windows, normalize_segments,
+            remap_words, segment_offsets, segments_duration,
+        )
+        gap_segments = normalize_segments(clip.get("segments"), start_t, end_t)
+        want_cut = bool(getattr(settings, "remove_pauses", False) or getattr(settings, "remove_fillers", False))
+        want_zoom = bool(getattr(settings, "punch_zoom", False))
+        words = []
+        if subtitles_active or want_cut or want_zoom or gap_segments:
+            try:
                 words = await asyncio.to_thread(
                     transcribe_clip_words,
                     raw_path,
@@ -301,6 +309,30 @@ async def render_single_batch_clip(
                     end_t,
                     target_lang
                 )
+            except Exception as ex:
+                logger.warning(f"Word timing unavailable, skipping cuts/zoom: {ex}")
+                words = []
+
+        keep_segments = None
+        zoom_windows = None
+        if gap_segments:
+            keep_segments = gap_segments
+        elif want_cut and words:
+            keep_segments = compute_keep_segments(
+                words,
+                duration_sec,
+                max_pause=0.45 if getattr(settings, "remove_pauses", False) else 1e9,
+                remove_fillers=bool(getattr(settings, "remove_fillers", False)),
+            )
+        if keep_segments:
+            words = remap_words(words, keep_segments, drop_fillers=bool(getattr(settings, "remove_fillers", False)))
+            duration_sec = max(1.0, segments_duration(keep_segments))
+            logger.info(f"Clip {idx}: {len(keep_segments)} kept segments, new duration {duration_sec:.1f}s")
+        if want_zoom and words:
+            cut_times = segment_offsets(keep_segments)[1:] if keep_segments else []
+            zoom_windows = compute_zoom_windows(words, duration_sec, cut_times)
+
+        if subtitles_active or (display_title and settings.title_position != "none" and not skip_ass_title):
             ass_filename = f"{batch_id}_clip_{idx}.ass"
             ass_path = str(TEMP_DIR / ass_filename)
             await asyncio.to_thread(
@@ -330,6 +362,24 @@ async def render_single_batch_clip(
                 title_x_percent=getattr(settings, "title_x_percent", 50.0),
                 subtitle_offset_seconds=getattr(settings, "subtitle_offset_seconds", 0.0),
                 safe_zone=getattr(settings, "safe_zone", "off") or "off"
+            )
+
+        # Campaign CTA (e.g. "Follow @account") for the last seconds of the clip
+        cta_text = (getattr(settings, "cta_text", None) or "").strip()
+        if cta_text:
+            from backend.services.campaign import append_cta_to_ass
+            if not ass_path:
+                ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                await asyncio.to_thread(
+                    generate_ass_file,
+                    words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                    output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                    title_text=None, duration_seconds=duration_sec, skip_title=True,
+                )
+            await asyncio.to_thread(
+                append_cta_to_ass, ass_path, cta_text, duration_sec,
+                float(getattr(settings, "cta_seconds", 3.0) or 3.0), 1920,
+                settings.caption_font or "Outfit",
             )
 
         # 3. Render Final Vertical MP4
@@ -395,7 +445,11 @@ async def render_single_batch_clip(
             crop_x_percent=getattr(settings, "crop_x_percent", None),
             title_x_percent=getattr(settings, "title_x_percent", 50.0),
             progress_callback=_on_single_clip_progress,
-            on_process_spawned=lambda p: register_batch_process(batch_id, p)
+            on_process_spawned=lambda p: register_batch_process(batch_id, p),
+            keep_segments=keep_segments,
+            zoom_windows=zoom_windows,
+            zoom_strength=float(getattr(settings, "zoom_strength", 1.12) or 1.12),
+            audio_cleanup=getattr(settings, "audio_cleanup", "off") or "off"
         )
         unregister_batch_process(batch_id)
 

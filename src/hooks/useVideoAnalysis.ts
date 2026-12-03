@@ -3,6 +3,7 @@ import { type AiProvider, extraProviderModelLabel, extraProviderPayload, getExtr
 import type { AnalyzeResponse, DurationPref, ViralClip } from '../types';
 import { isGoogleDriveUrl, extractVideoId } from '../utils/urlUtils';
 import { getStoredCookies } from '../utils/cookieUtils';
+import { getActivePreset, toAnalyzeCampaign } from '../utils/campaignPresets';
 import { extractAudioFromVideoClient } from '../utils/audioExtractor';
 
 // Small deterministic hash, used to isolate cache entries per custom endpoint.
@@ -52,6 +53,12 @@ interface UseVideoAnalysisOptions {
   refreshHistory: () => void;
 }
 
+/** Per-call overrides used by the multi-link queue. */
+export interface AnalyzeOverrides {
+  url?: string;
+  customPrompt?: string;
+}
+
 export function useVideoAnalysis({
   t,
   sourceMode,
@@ -94,6 +101,8 @@ export function useVideoAnalysis({
   const [error, setError] = useState<string | null>(null);
   const [loadingTooLong, setLoadingTooLong] = useState(false);
   const analyzeAbortRef = useRef<AbortController | null>(null);
+  /** True when the last handleAnalyze call produced a result (read by the multi-link queue). */
+  const lastAnalyzeOkRef = useRef(false);
 
   const [stepProgress, setStepProgress] = useState<Record<number, number>>({ 1: 0, 2: 0, 3: 0, 4: 0 });
   const [overallProgress, setOverallProgress] = useState<number>(0);
@@ -162,22 +171,33 @@ export function useVideoAnalysis({
     return null;
   };
 
-  const handleAnalyze = useCallback(async (e?: React.FormEvent) => {
+  const handleAnalyze = useCallback(async (e?: React.FormEvent, overrides?: AnalyzeOverrides) => {
     if (e) e.preventDefault();
+    // Queue runs pass their own link / focus prompt; the form's values are used otherwise.
+    const queueUrl = overrides?.url?.trim() || '';
+    const effSourceMode: typeof sourceMode = queueUrl
+      ? (isGoogleDriveUrl(queueUrl) ? 'gdrive' : /twitch\.tv/i.test(queueUrl) ? 'twitch' : 'youtube')
+      : sourceMode;
+    const effCustomPrompt = overrides?.customPrompt !== undefined ? overrides.customPrompt : customPrompt;
+    const effSubtitlesSource: typeof subtitlesSource = queueUrl ? 'youtube' : subtitlesSource;
+    const effUrl = queueUrl || url;
+    const effGdriveUrl = queueUrl || gdriveUrl;
+    const effTwitchUrl = queueUrl || twitchUrl;
+    lastAnalyzeOkRef.current = false;
 
-    if (sourceMode === 'upload') {
+    if (effSourceMode === 'upload') {
       if (!uploadedVideoFile && !uploadedVideoInfo) {
         setError(t.errors.chooseVideoFilePrompt);
         return;
       }
-    } else if (sourceMode === 'gdrive') {
-      if (!gdriveUrl.trim()) return;
-      if (!isGoogleDriveUrl(gdriveUrl)) {
+    } else if (effSourceMode === 'gdrive') {
+      if (!effGdriveUrl.trim()) return;
+      if (!isGoogleDriveUrl(effGdriveUrl)) {
         setError('Please enter a valid Google Drive video sharing link (e.g. https://drive.google.com/file/d/...)');
         return;
       }
     } else {
-      if (!url.trim()) return;
+      if (!effUrl.trim()) return;
     }
 
     if (apiProvider === 'gemini') {
@@ -233,7 +253,7 @@ export function useVideoAnalysis({
       }
     }
 
-    if (subtitlesSource === 'manual' && !manualSubtitlesContent.trim()) {
+    if (effSubtitlesSource === 'manual' && !manualSubtitlesContent.trim()) {
       setError(t.errors.chooseSubtitleFile);
       return;
     }
@@ -241,7 +261,7 @@ export function useVideoAnalysis({
     const rangeSuffix = (rangeStartSecs !== undefined || rangeEndSecs !== undefined)
       ? `_range_${rangeStartSecs ?? 0}_${rangeEndSecs ?? 'end'}`
       : '';
-    const manualSuffix = subtitlesSource === 'manual' ? '_manual' : '';
+    const manualSuffix = effSubtitlesSource === 'manual' ? '_manual' : '';
 
     // Provider-aware model identity is used for both cache lookups and cache writes
     // so Gemini, OpenRouter and custom OpenAI-compatible runs never collide.
@@ -255,11 +275,11 @@ export function useVideoAnalysis({
       : '';
     const modelSuffix = `_model_${apiProvider}_${effectiveModel}${endpointSuffix}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-    let targetAnalyzeUrl = sourceMode === 'gdrive' ? gdriveUrl.trim() : (sourceMode === 'twitch' ? (twitchUrl.trim() || url.trim()) : url.trim());
+    let targetAnalyzeUrl = effSourceMode === 'gdrive' ? effGdriveUrl.trim() : (effSourceMode === 'twitch' ? (effTwitchUrl.trim() || effUrl.trim()) : effUrl.trim());
     let videoId = extractVideoId(targetAnalyzeUrl);
     let currentVideoInfo = uploadedVideoInfo;
 
-    if (sourceMode === 'upload') {
+    if (effSourceMode === 'upload') {
       setLoading(true);
       setWorkflowTab('clips');
       setError(null);
@@ -351,10 +371,10 @@ export function useVideoAnalysis({
     }
 
     // Cache check for YouTube
-    if (sourceMode === 'youtube' && videoId) {
-      const promptSuffix = customPrompt.trim() ? `_prompt_${customPrompt.trim().replace(/[^a-zA-Z0-9]/g, '_')}` : '';
+    if (effSourceMode === 'youtube' && videoId) {
+      const promptSuffix = effCustomPrompt.trim() ? `_prompt_${effCustomPrompt.trim().replace(/[^a-zA-Z0-9]/g, '_')}` : '';
       const clipsSuffix = clipCountMode === 'auto' ? '_clips_auto' : `_clips_${targetClipCount}`;
-      const langSuffix = subtitlesSource === 'youtube' ? `_lang_${transcriptLanguage}` : '';
+      const langSuffix = effSubtitlesSource === 'youtube' ? `_lang_${transcriptLanguage}` : '';
       const cacheKey = `cheat_clip_cache_${videoId}_${durationPref}${modelSuffix}${clipsSuffix}${promptSuffix}${rangeSuffix}${manualSuffix}${langSuffix}`;
 
       const cachedData = localStorage.getItem(cacheKey);
@@ -380,7 +400,7 @@ export function useVideoAnalysis({
           setCurrentStep(3);
           setStepProgress({ 1: 100, 2: 100, 3: 100, 4: 0 });
           setOverallProgress(75);
-          setLoadingDetails(subtitlesSource === 'manual' ? 'Loading manual subtitles and transcript...' : 'Loading native subtitles and transcript...');
+          setLoadingDetails(effSubtitlesSource === 'manual' ? 'Loading manual subtitles and transcript...' : 'Loading native subtitles and transcript...');
           await new Promise(r => setTimeout(r, 300));
           setCurrentStep(4);
           setStepProgress({ 1: 100, 2: 100, 3: 100, 4: 100 });
@@ -391,6 +411,7 @@ export function useVideoAnalysis({
           await new Promise(r => setTimeout(r, 250));
 
           setResult(parsedData);
+          lastAnalyzeOkRef.current = true;
           setWorkflowTab('clips');
           setLoading(false);
 
@@ -419,9 +440,9 @@ export function useVideoAnalysis({
     setWorkflowTab('clips');
     const isGDrive = isGoogleDriveUrl(targetAnalyzeUrl);
     setAiStage(isGDrive ? 'Connecting to Google Drive' : 'Initializing Analysis Pipeline');
-    setAiDetail(sourceMode === 'upload' ? 'Inspecting local video container & audio track...' : isGDrive ? 'Connecting to Google Drive and resolving video...' : 'Connecting to YouTube and resolving media stream metadata...');
+    setAiDetail(effSourceMode === 'upload' ? 'Inspecting local video container & audio track...' : isGDrive ? 'Connecting to Google Drive and resolving video...' : 'Connecting to YouTube and resolving media stream metadata...');
     setActiveProcessingModel(effectiveModel);
-    setLoadingDetails(sourceMode === 'upload' ? 'Inspecting local video file...' : isGDrive ? 'Connecting to Google Drive...' : 'Connecting to YouTube...');
+    setLoadingDetails(effSourceMode === 'upload' ? 'Inspecting local video file...' : isGDrive ? 'Connecting to Google Drive...' : 'Connecting to YouTube...');
 
     const abortCtrl = new AbortController();
     analyzeAbortRef.current = abortCtrl;
@@ -446,14 +467,15 @@ export function useVideoAnalysis({
           custom_api_key: apiProvider === 'openai_compatible' ? (customApiKey.trim() || undefined) : undefined,
           custom_model: apiProvider === 'openai_compatible' ? customModel.trim() : undefined,
           ...extraProviderPayload(apiProvider),
-          custom_prompt: customPrompt.trim() || undefined,
+          custom_prompt: effCustomPrompt.trim() || undefined,
           range_start: rangeStartSecs,
           range_end: rangeEndSecs,
-          subtitles: subtitlesSource === 'manual' ? manualSubtitlesContent : undefined,
-          subtitles_filename: subtitlesSource === 'manual' ? manualSubtitlesFileName : undefined,
-          transcript_language: subtitlesSource === 'youtube' ? transcriptLanguage : undefined,
+          subtitles: effSubtitlesSource === 'manual' ? manualSubtitlesContent : undefined,
+          subtitles_filename: effSubtitlesSource === 'manual' ? manualSubtitlesFileName : undefined,
+          transcript_language: effSubtitlesSource === 'youtube' ? transcriptLanguage : undefined,
           target_clip_count: clipCountMode === 'auto' ? 'auto' : targetClipCount,
           cookies: userCookies || undefined,
+          campaign: toAnalyzeCampaign(getActivePreset()),
         }),
       });
 
@@ -551,9 +573,9 @@ export function useVideoAnalysis({
 
       if (resultData.video_id) {
         try {
-          const promptSuffix = customPrompt.trim() ? `_prompt_${customPrompt.trim().replace(/[^a-zA-Z0-9]/g, '_')}` : '';
+          const promptSuffix = effCustomPrompt.trim() ? `_prompt_${effCustomPrompt.trim().replace(/[^a-zA-Z0-9]/g, '_')}` : '';
           const clipsSuffix = clipCountMode === 'auto' ? '_clips_auto' : `_clips_${targetClipCount}`;
-          const langSuffix = subtitlesSource === 'youtube' ? `_lang_${transcriptLanguage}` : '';
+          const langSuffix = effSubtitlesSource === 'youtube' ? `_lang_${transcriptLanguage}` : '';
           const targetCacheKey = `cheat_clip_cache_${resultData.video_id}_${durationPref}${modelSuffix}${clipsSuffix}${promptSuffix}${rangeSuffix}${manualSuffix}${langSuffix}`;
           const tsKey = `cheat_clip_ts_${resultData.video_id}_${durationPref}${modelSuffix}${clipsSuffix}${promptSuffix}${rangeSuffix}${manualSuffix}${langSuffix}`;
 
@@ -571,7 +593,7 @@ export function useVideoAnalysis({
         }
       }
 
-      if (sourceMode === 'upload' && currentVideoInfo) {
+      if (effSourceMode === 'upload' && currentVideoInfo) {
         if (currentVideoInfo.videoUrl) {
           resultData.video_url = currentVideoInfo.videoUrl;
         } else if (!resultData.video_url || resultData.video_url.endsWith('.wav')) {
@@ -580,6 +602,7 @@ export function useVideoAnalysis({
       }
 
       setResult(resultData);
+      lastAnalyzeOkRef.current = true;
       setWorkflowTab('clips');
       setLoading(false);
 
@@ -704,6 +727,7 @@ export function useVideoAnalysis({
     analyzeAbortRef,
     parseTimeToSeconds,
     handleAnalyze,
+    lastAnalyzeOkRef,
     handleCancelAnalyze,
     handleFormSubmit,
   };

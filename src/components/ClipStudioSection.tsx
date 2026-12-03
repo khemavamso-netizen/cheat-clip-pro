@@ -34,6 +34,7 @@ import type {
   TitlePosition,
   StreamerPreset,
   SafeZoneOption,
+  AudioCleanupLevel,
   FacecamPosition,
   FontSizeOption,
   TextCaseOption,
@@ -112,28 +113,33 @@ interface ClipStudioSectionProps {
   onOpenCookiesModal?: () => void;
   onBackToClips?: () => void;
   transcript?: TranscriptLine[];
+  /** Bumped by the one-click auto-finish: launch the render once the marked clips have arrived. */
+  autoLaunchToken?: number;
+  /** Safe zone the one-click render should use (set before launching). */
+  autoLaunchSafeZone?: SafeZoneOption;
+  onAutoLaunchHandled?: () => void;
 }
 
 function getFriendlyErrorMessage(rawMsg: string): string {
   if (!rawMsg) return 'Rendering failed unexpectedly.';
   const lower = rawMsg.toLowerCase();
   if (lower.includes("moov atom not found")) {
-    return 'Download interrupted by internet lag ("moov atom not found"). The video stream was cut off before finishing. Click "[~] Retry" to re-download.';
+    return 'Download interrupted by internet lag ("moov atom not found"). The video stream was cut off before finishing. Click "Retry" to re-download.';
   }
   if (lower.includes("bot verification") || lower.includes("sign in") || lower.includes("confirm you're not a bot")) {
-    return 'YouTube requires cookies verification. Click the [*] Cookies Manager button in the top navbar to save your YouTube cookies.';
+    return 'YouTube requires cookies verification. Click the Cookies Manager button in the top navbar to save your YouTube cookies.';
   }
   if (lower.includes("rendering timed out") || (lower.includes("timed out") && lower.includes("rendering"))) {
-    return 'Video rendering timed out due to duration/complexity. Click "[~] Retry" or switch to Universal CPU encoder in Studio Settings.';
+    return 'Video rendering timed out due to duration/complexity. Click "Retry" or switch to Universal CPU encoder in Studio Settings.';
   }
   if (lower.includes("timed out") || lower.includes("timeout")) {
-    return 'Video download timed out due to slow/laggy internet connection. Click "[~] Retry" to try downloading again.';
+    return 'Video download timed out due to slow/laggy internet connection. Click "Retry" to try downloading again.';
   }
   if (lower.includes("hardware encoder") || (lower.includes("ffmpeg") && (lower.includes("nvenc") || lower.includes("amf") || lower.includes("qsv")))) {
     return 'GPU hardware encoder failed. Please switch Video Encoder to "Universal CPU (libx264)" in Studio Settings.';
   }
   if (lower.includes("no space left") || lower.includes("disk full") || lower.includes("out of disk")) {
-    return 'Disk storage is full. Please click "[x] Clear Temp" to free up storage space.';
+    return 'Disk storage is full. Please click "Clear Temp" to free up storage space.';
   }
   if (lower.includes("whisper") || lower.includes("transcribe")) {
     return 'Word transcription failed. Check your audio track or switch subtitle style to none.';
@@ -171,7 +177,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
         gap: '0.35rem',
         lineHeight: 1.4,
         wordBreak: 'break-word',
-        boxShadow: '0 0 10px rgba(255, 30, 39, 0.25)'
+        boxShadow: 'none'
       }}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.6rem' }}>
@@ -197,7 +203,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
                 cursor: 'pointer',
                 fontWeight: 700,
                 transition: 'all 0.2s ease',
-                boxShadow: '0 0 8px rgba(245, 158, 11, 0.35)',
+                boxShadow: 'none',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '0.25rem'
@@ -269,6 +275,11 @@ export interface StudioPreferences {
   isManualCropX?: boolean;
   streamerPreset?: StreamerPreset;
   safeZone?: SafeZoneOption;
+  removePauses?: boolean;
+  removeFillers?: boolean;
+  punchZoom?: boolean;
+  zoomStrength?: number;
+  audioCleanup?: AudioCleanupLevel;
   facecamPosition?: FacecamPosition;
   titlePosition?: TitlePosition;
   captionStyle?: CaptionStyle;
@@ -313,12 +324,13 @@ export const getDefaultHardwareAccel = (hardwareInfo?: HardwareAccelInfo | null)
     if (hardwareInfo) {
       const rec = hardwareInfo.recommended;
       // If server hardware support detected a dedicated GPU encoder (nvenc, amf, qsv)
-      if (rec && (rec === 'nvenc' || rec === 'amf' || rec === 'qsv')) {
+      if (rec && (rec === 'nvenc' || rec === 'amf' || rec === 'qsv' || rec === 'videotoolbox')) {
         return rec;
       }
       if (hardwareInfo.support?.nvenc) return 'nvenc';
       if (hardwareInfo.support?.amf) return 'amf';
       if (hardwareInfo.support?.qsv) return 'qsv';
+      if (hardwareInfo.support?.videotoolbox) return 'videotoolbox';
       // If server has no dedicated GPU encoder (CPU only), check if client browser supports WebCodecs GPU
       if (isWebCodecsGpuSupported()) {
         return 'client_gpu';
@@ -341,6 +353,11 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   isManualCropX: false,
   streamerPreset: 'none',
   safeZone: 'off',
+  removePauses: false,
+  removeFillers: false,
+  punchZoom: false,
+  zoomStrength: 1.12,
+  audioCleanup: 'off',
   facecamPosition: 'auto',
   titlePosition: 'auto',
   captionStyle: 'viral_pop',
@@ -402,9 +419,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   onOpenCookiesModal,
   onBackToClips,
   transcript = [],
+  autoLaunchToken = 0,
+  autoLaunchSafeZone,
+  onAutoLaunchHandled,
 }) => {
   const { t } = useLanguage();
-  const isYouTube = !videoId?.startsWith('upload_') && !videoId?.startsWith('gdrive_') && !videoId?.startsWith('twitch_') && !videoUrl?.includes('/api/video') && !videoUrl?.includes('twitch.tv');
+  const isYouTube = !videoId?.startsWith('upload_') && !/^(gdrive|tiktok|ig)_/.test(videoId ?? '') && !videoId?.startsWith('twitch_') && !videoUrl?.includes('/api/video') && !videoUrl?.includes('twitch.tv');
   const isTwitch = Boolean(videoId?.startsWith('twitch_') || videoUrl?.includes('twitch.tv'));
   const [hasCookies, setHasCookies] = useState<boolean>(() => hasStoredCookies());
 
@@ -429,6 +449,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [isManualCropX, setIsManualCropX] = useState<boolean>(() => getSavedStudioPreferences().isManualCropX ?? DEFAULT_STUDIO_PREFS.isManualCropX);
   const [streamerPreset, setStreamerPreset] = useState<StreamerPreset>(() => getSavedStudioPreferences().streamerPreset ?? DEFAULT_STUDIO_PREFS.streamerPreset);
   const [safeZone, setSafeZone] = useState<SafeZoneOption>(() => getSavedStudioPreferences().safeZone ?? DEFAULT_STUDIO_PREFS.safeZone);
+  const [removePauses, setRemovePauses] = useState<boolean>(() => getSavedStudioPreferences().removePauses ?? DEFAULT_STUDIO_PREFS.removePauses);
+  const [removeFillers, setRemoveFillers] = useState<boolean>(() => getSavedStudioPreferences().removeFillers ?? DEFAULT_STUDIO_PREFS.removeFillers);
+  const [punchZoom, setPunchZoom] = useState<boolean>(() => getSavedStudioPreferences().punchZoom ?? DEFAULT_STUDIO_PREFS.punchZoom);
+  const [zoomStrength, setZoomStrength] = useState<number>(() => getSavedStudioPreferences().zoomStrength ?? DEFAULT_STUDIO_PREFS.zoomStrength);
+  const [audioCleanup, setAudioCleanup] = useState<AudioCleanupLevel>(() => getSavedStudioPreferences().audioCleanup ?? DEFAULT_STUDIO_PREFS.audioCleanup);
   const [facecamPosition, setFacecamPosition] = useState<FacecamPosition>(() => getSavedStudioPreferences().facecamPosition ?? DEFAULT_STUDIO_PREFS.facecamPosition);
   const [titlePrefix, setTitlePrefix] = useState<string>(() => getSavedStudioPreferences().titlePrefix ?? DEFAULT_STUDIO_PREFS.titlePrefix);
   const [titleSuffix, setTitleSuffix] = useState<string>(() => getSavedStudioPreferences().titleSuffix ?? DEFAULT_STUDIO_PREFS.titleSuffix);
@@ -467,6 +492,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [isTitleFontDragging, setIsTitleFontDragging] = useState<boolean>(false);
   const [isSubFontDragging, setIsSubFontDragging] = useState<boolean>(false);
   const titleFontInputRef = useRef<HTMLInputElement | null>(null);
+  const measureTitleCanvas = useRef<HTMLCanvasElement | null>(null);
   const subtitleFontInputRef = useRef<HTMLInputElement | null>(null);
   const [fileNamePrefix, setFileNamePrefix] = useState<string>(() => getSavedStudioPreferences().fileNamePrefix ?? DEFAULT_STUDIO_PREFS.fileNamePrefix);
   const [fileNameSuffix, setFileNameSuffix] = useState<string>(() => getSavedStudioPreferences().fileNameSuffix ?? DEFAULT_STUDIO_PREFS.fileNameSuffix);
@@ -536,7 +562,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     if (saved && isManual) {
       if (saved === 'client_gpu' && isWebCodecsGpuSupported()) return 'client_gpu';
       if (saved === 'browser_wasm') return 'browser_wasm';
-      if (saved === 'auto' || saved === 'cpu' || saved === 'nvenc' || saved === 'amf' || saved === 'qsv') return saved;
+      if (saved === 'auto' || saved === 'cpu' || saved === 'nvenc' || saved === 'amf' || saved === 'qsv' || saved === 'videotoolbox') return saved;
     }
     return getDefaultHardwareAccel(null);
   });
@@ -571,6 +597,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             if (current === 'qsv' && !data.support?.qsv) {
               return isWebCodecsGpuSupported() ? 'client_gpu' : 'browser_wasm';
             }
+            if (current === 'videotoolbox' && !data.support?.videotoolbox) {
+              return isWebCodecsGpuSupported() ? 'client_gpu' : 'browser_wasm';
+            }
             return current;
           });
         }
@@ -584,7 +613,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
   const loadCustomFontFace = (name: string, url: string) => {
     try {
-      const font = new FontFace(name, `url(${url})`, {
+      // Quote + encode: font files such as "Lilita One.ttf" contain spaces, which break an unquoted url()
+      const font = new FontFace(name, `url("${encodeURI(url)}")`, {
         weight: '100 900',
         style: 'normal',
       });
@@ -935,7 +965,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const initPreviewPlayer = () => {
     if (!videoId && !videoUrl) return;
 
-    const isDirect = Boolean(videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || videoId?.startsWith('gdrive_')));
+    const isDirect = Boolean(videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')));
     if (isDirect) {
       setPlayerReady(true);
       setCurrentTime(clipStart);
@@ -1052,6 +1082,17 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             onStateChange: (event: any) => {
               if (event.data === 1) {
                 // PLAYING
+                // YouTube re-loads its captions module on play (e.g. accounts set to "always show captions"),
+                // which drew a second, auto-translated subtitle line over our own captions in the preview.
+                try {
+                  if (typeof event.target.unloadModule === 'function') {
+                    event.target.unloadModule('captions');
+                    event.target.unloadModule('cc');
+                  }
+                  if (typeof event.target.setOption === 'function') {
+                    event.target.setOption('captions', 'track', {});
+                  }
+                } catch { /* player API not ready */ }
                 setIsPlaying(true);
                 startTracking();
               } else {
@@ -1842,6 +1883,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       isManualCropX,
       streamerPreset,
       safeZone,
+      removePauses,
+      removeFillers,
+      punchZoom,
+      zoomStrength,
+      audioCleanup,
       facecamPosition,
       titlePosition,
       captionStyle,
@@ -1881,6 +1927,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     enableFaceTracking,
     streamerPreset,
     safeZone,
+    removePauses,
+    removeFillers,
+    punchZoom,
+    zoomStrength,
+    audioCleanup,
     facecamPosition,
     titlePosition,
     captionStyle,
@@ -1916,6 +1967,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setEnableFaceTracking(DEFAULT_STUDIO_PREFS.enableFaceTracking);
     setStreamerPreset(DEFAULT_STUDIO_PREFS.streamerPreset);
     setSafeZone(DEFAULT_STUDIO_PREFS.safeZone);
+    setRemovePauses(DEFAULT_STUDIO_PREFS.removePauses);
+    setRemoveFillers(DEFAULT_STUDIO_PREFS.removeFillers);
+    setPunchZoom(DEFAULT_STUDIO_PREFS.punchZoom);
+    setZoomStrength(DEFAULT_STUDIO_PREFS.zoomStrength);
+    setAudioCleanup(DEFAULT_STUDIO_PREFS.audioCleanup);
     setFacecamPosition(DEFAULT_STUDIO_PREFS.facecamPosition);
     setTitlePosition(DEFAULT_STUDIO_PREFS.titlePosition);
     setCaptionStyle(DEFAULT_STUDIO_PREFS.captionStyle);
@@ -1957,7 +2013,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     }
   };
 
-  const handleLaunch = () => {
+  const handleLaunch = (overrides?: { safeZone?: SafeZoneOption }) => {
     const enrichedSelectedClips = selectedClips.map(c => {
       const key = `${c.start_time}_${c.end_time}`;
       const custom = customClipTitles[key];
@@ -1977,7 +2033,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       backgroundStyle,
       enableFaceTracking,
       streamerPreset,
-      safeZone,
+      safeZone: overrides?.safeZone ?? safeZone,
+      removePauses,
+      removeFillers,
+      punchZoom,
+      zoomStrength,
+      audioCleanup,
       facecamPosition,
       faceBox: faceBox?.found ? faceBox : undefined,
       titleText: enrichedSelectedClips.length === 1 ? formattedTitle : undefined,
@@ -2037,6 +2098,25 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     });
   };
 
+  // One-click auto-finish: launch once the newly marked clips have synced into selectedClips.
+  const handleLaunchRef = useRef(handleLaunch);
+  useEffect(() => {
+    handleLaunchRef.current = handleLaunch;
+  });
+  const handledAutoLaunchRef = useRef(0);
+  useEffect(() => {
+    if (!autoLaunchToken || handledAutoLaunchRef.current === autoLaunchToken) return;
+    if (isRendering || selectedClips.length === 0) return;
+    const marked = new Set(markedClips.map(c => `${c.start_time}_${c.end_time}`));
+    const inSync = selectedClips.length === marked.size && selectedClips.every(c => marked.has(`${c.start_time}_${c.end_time}`));
+    if (!inSync) return;
+    handledAutoLaunchRef.current = autoLaunchToken;
+    // Render with the target platform's safe zone, then show it in the Studio controls too.
+    handleLaunchRef.current(autoLaunchSafeZone ? { safeZone: autoLaunchSafeZone } : undefined);
+    if (autoLaunchSafeZone) queueMicrotask(() => setSafeZone(autoLaunchSafeZone));
+    onAutoLaunchHandled?.();
+  }, [autoLaunchToken, autoLaunchSafeZone, selectedClips, markedClips, isRendering, onAutoLaunchHandled]);
+
   return (
     <section id="clip-studio-section" className="clip-studio-page-section glass-panel">
       {/* Fancy Glowing Section Header */}
@@ -2045,7 +2125,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
           <div>
             <div className="studio-title-badge-row">
               <h2 className="studio-main-heading" style={{ fontSize: '1.4rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}>
-                <span style={{ color: 'var(--primary)' }}>&gt;_</span> {t.studio.heading}
+                {t.studio.heading}
               </h2>
             </div>
             <p className="studio-subtext">
@@ -2068,7 +2148,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 background: 'rgba(var(--primary-rgb), 0.12)',
                 border: '1px solid var(--primary)',
                 color: 'var(--primary)',
-                boxShadow: '0 0 10px rgba(var(--primary-rgb), 0.25)',
+                boxShadow: 'none',
                 cursor: 'pointer',
                 borderRadius: 'var(--radius)',
                 display: 'inline-flex',
@@ -2077,7 +2157,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               }}
             >
               <ArrowLeft size={14} />
-              <span>02 {(t.studio as any).backToClips || 'KEMBALI KE CLIPS'}</span>
+              <span>{(t.studio as any).backToClips || 'Kembali ke klip'}</span>
             </button>
           )}
           <button
@@ -2538,6 +2618,39 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             <p className="safe-zone-hint">{t.studio.safeZoneHint}</p>
           </div>
 
+          {/* 3c. Editing: jump cuts, punch-in zoom, audio cleanup (server render only) */}
+          <div className="studio-card-group group-editing">
+            <div className="group-header">
+              <span className="group-title">{t.studio.editingTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${removePauses ? 'active' : ''}`} onClick={() => setRemovePauses(v => !v)}>
+                {t.studio.removePauses}
+              </button>
+              <button type="button" className={`pill-btn ${removeFillers ? 'active' : ''}`} onClick={() => setRemoveFillers(v => !v)}>
+                {t.studio.removeFillers}
+              </button>
+              <button type="button" className={`pill-btn ${punchZoom ? 'active' : ''}`} onClick={() => setPunchZoom(v => !v)} disabled={streamerPreset !== 'none'}>
+                {t.studio.punchZoom}
+              </button>
+            </div>
+            {punchZoom && streamerPreset === 'none' && (
+              <label className="editing-slider">
+                <span>{t.studio.zoomStrength}: {Math.round((zoomStrength - 1) * 100)}%</span>
+                <input type="range" min={1.05} max={1.3} step={0.01} value={zoomStrength} onChange={e => setZoomStrength(Number(e.target.value))} />
+              </label>
+            )}
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.5rem' }}>
+              <span className="group-title" style={{ width: '100%' }}>{t.studio.audioCleanupTitle}</span>
+              {(['off', 'light', 'strong'] as AudioCleanupLevel[]).map(lvl => (
+                <button key={lvl} type="button" className={`pill-btn ${audioCleanup === lvl ? 'active' : ''}`} onClick={() => setAudioCleanup(lvl)}>
+                  {{ off: t.studio.audioCleanupOff, light: t.studio.audioCleanupLight, strong: t.studio.audioCleanupStrong }[lvl]}
+                </button>
+              ))}
+            </div>
+            <p className="safe-zone-hint">{t.studio.editingHint}</p>
+          </div>
+
           {/* 4. Title / Hook Banner */}
           <div className="studio-card-group group-title-banner">
             <div className="group-header">
@@ -2565,7 +2678,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
             {titlePosition === 'none' && (
               <div className="subtitles-disabled-notice-box" style={{ marginBottom: '0.75rem' }}>
-                <span>[!] {t.studio.titleDisabledNotice || "Headline hook & title banner are disabled. Live preview and final export will have no hook banner."}</span>
+                <span>{t.studio.titleDisabledNotice || "Headline hook & title banner are disabled. Live preview and final export will have no hook banner."}</span>
               </div>
             )}
 
@@ -2720,7 +2833,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         }}
                       >
                         {font.name}
-                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>[*]</span>}
+                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>•</span>}
                       </button>
                     ))}
                   </div>
@@ -2761,7 +2874,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       disabled={isUploadingFont}
                     />
                     <span className="font-dropzone-icon">
-                      {isUploadingFont ? '[...]' : isTitleFontDragging ? 'v' : '[+]'}
+                      {isUploadingFont ? '…' : isTitleFontDragging ? '↓' : '+'}
                     </span>
                     <div className="font-dropzone-text">
                       <span className="font-dropzone-title">
@@ -3052,7 +3165,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
             {captionStyle === 'none' && (
               <div className="subtitles-disabled-notice-box" style={{ marginBottom: '0.75rem' }}>
-                <span>[!] {t.studio.subtitlesDisabledNotice}</span>
+                <span>{t.studio.subtitlesDisabledNotice}</span>
               </div>
             )}
 
@@ -3251,7 +3364,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         }}
                       >
                         {font.name}
-                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>[*]</span>}
+                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>•</span>}
                       </button>
                     ))}
                   </div>
@@ -3292,7 +3405,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       disabled={isUploadingFont}
                     />
                     <span className="font-dropzone-icon">
-                      {isUploadingFont ? '[...]' : isSubFontDragging ? 'v' : '[+]'}
+                      {isUploadingFont ? '…' : isSubFontDragging ? '↓' : '+'}
                     </span>
                     <div className="font-dropzone-text">
                       <span className="font-dropzone-title">
@@ -3504,7 +3617,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   <div className="studio-sub-toggle" style={{ marginTop: '0.75rem', flexDirection: 'column', alignItems: 'stretch' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
                       <span className="sub-toggle-label" style={{ margin: 0 }}>
-                        {t.studio.subYCenterLabel || "> Subtitle Center Vertical Position:"}
+                        {t.studio.subYCenterLabel || "Subtitle center vertical position:"}
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <span className="badge" style={{ fontSize: '0.74rem', padding: '0.15rem 0.45rem' }}>
@@ -4511,7 +4624,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               <div className="compilation-config-card">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
                   <label className="compilation-label" style={{ margin: 0, fontWeight: 500, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    <span>[+] {t.studio.compilationHookLabel}</span>
+                    <span>{t.studio.compilationHookLabel}</span>
                   </label>
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 400 }}>
                     {t.studio.fileNameBadge || 'Optional'}
@@ -4651,6 +4764,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         ? t.studio.hwAmf
                         : hardwareAccel === 'qsv'
                         ? t.studio.hwQsv
+                        : hardwareAccel === 'videotoolbox'
+                        ? 'Apple VideoToolbox'
                         : t.studio.hwCpu}
                     </span>
                     <span className="hw-trigger-status-pill">
@@ -4666,6 +4781,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         ? (hardwareInfo?.support?.amf ? (isLocalEnvironment() && hardwareInfo?.recommended === 'amf' ? '[Default: AMF GPU]' : `[${t.studio.hwSupportedPill}]`) : `[${t.studio.hwUnavailablePill}]`)
                         : hardwareAccel === 'qsv'
                         ? (hardwareInfo?.support?.qsv ? (isLocalEnvironment() && hardwareInfo?.recommended === 'qsv' ? '[Default: QSV GPU]' : `[${t.studio.hwSupportedPill}]`) : `[${t.studio.hwUnavailablePill}]`)
+                        : hardwareAccel === 'videotoolbox'
+                        ? (hardwareInfo?.support?.videotoolbox ? 'Mac GPU' : `[${t.studio.hwUnavailablePill}]`)
                         : `[${t.studio.hwSupportedPill}]`}
                     </span>
                   </div>
@@ -4742,6 +4859,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         disabled: Boolean(hardwareInfo?.support && !hardwareInfo.support.qsv),
                       },
                       {
+                        value: 'videotoolbox' as HardwareAccelOption,
+                        badge: 'MAC',
+                        title: 'Apple VideoToolbox',
+                        desc: 'Mac GPU hardware encoding (server renderer)',
+                        status: isLocalEnvironment() && hardwareInfo?.recommended === 'videotoolbox' ? `Default (${t.studio.hwSupportedPill})` : (hardwareInfo?.support?.videotoolbox ? t.studio.hwSupportedPill : t.studio.hwUnavailablePill),
+                        isReady: Boolean(hardwareInfo?.support?.videotoolbox),
+                        disabled: !hardwareInfo?.support?.videotoolbox,
+                      },
+                      {
                         value: 'cpu' as HardwareAccelOption,
                         badge: 'CPU',
                         title: t.studio.hwCpu,
@@ -4806,6 +4932,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     ? t.studio.hwAmfDesc
                     : hardwareAccel === 'qsv'
                     ? t.studio.hwQsvDesc
+                    : hardwareAccel === 'videotoolbox'
+                    ? 'Mac GPU (VideoToolbox) hardware encoding on the server renderer · supports every editing feature'
                     : t.studio.hwCpuDesc}
                 </span>
               </div>
@@ -4846,7 +4974,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               >
                 {backgroundStyle === 'blurred' && aspectRatio !== '9:16' && aspectRatio !== '16:9_landscape' && (
                   <div className="ambient-blur-backdrop" style={{ overflow: 'hidden' }}>
-                    {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || videoId?.startsWith('gdrive_')) ? (
+                    {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')) ? (
                       <video
                         ref={ambientVideoRef}
                         src={videoUrl ? encodeURI(videoUrl) : `/api/video/${encodeURIComponent(videoId || '')}`}
@@ -4950,7 +5078,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   <div className={`wireframe-content-box aspect-${aspectRatio.replace(':', '').replace('_', '')} ${streamerPreset === 'split_top_cam' ? 'split-mode' : ''}`}>
                     <div className="wireframe-content-inner">
                       {/* HTML5 or YouTube Player slot - ALWAYS STABLY MOUNTED */}
-                      {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || videoId?.startsWith('gdrive_')) ? (
+                      {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')) ? (
                         <video
                           ref={directVideoRef}
                           src={videoUrl ? encodeURI(videoUrl) : `/api/video/${encodeURIComponent(videoId || '')}`}
@@ -5050,7 +5178,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                             </svg>
                             <span className="pip-skeleton-text">CAM</span>
                           </div>
-                          <div className="wireframe-pip-badge">[*] CAM</div>
+                          <div className="wireframe-pip-badge">CAM</div>
                         </div>
                       )}
 
@@ -5074,8 +5202,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   // video_engine.py auto-downscales font size if any line exceeds max safe canvas width (canvas_w - 70).
                   // In preview, safe container width is phoneWidth * 0.92
                   const safePreviewW = phoneWidth * 0.92;
-                  const maxLineLen = titleLines.reduce((max, l) => Math.max(max, l.length), 0);
-                  const estLineW = maxLineLen * calculatedPx * 0.62;
+                  // Measure the real rendered width (bold uppercase fonts are much wider than a char-count estimate)
+                  const measureCtx = (measureTitleCanvas.current ??= document.createElement('canvas')).getContext('2d');
+                  if (measureCtx) {
+                    measureCtx.font = `${getFontWeightForFamily(titleFont)} ${calculatedPx}px ${getFontFamilyWithFallback(titleFont)}`;
+                  }
+                  const estLineW = measureCtx
+                    ? titleLines.reduce((max, l) => Math.max(max, measureCtx.measureText(l).width * 1.04 + 8), 0)
+                    : titleLines.reduce((max, l) => Math.max(max, l.length), 0) * calculatedPx * 0.72;
                   if (estLineW > safePreviewW && estLineW > 0) {
                     const fitRatio = safePreviewW / estLineW;
                     calculatedPx = Math.max(6, Math.round(calculatedPx * fitRatio));
@@ -5109,7 +5243,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                           textAlign: 'center',
                           color: '#ffffff',
                           fontWeight: getFontWeightForFamily(titleFont) as any,
-                          textShadow: '0 0 2px #000, 0 1px 3px rgba(0,0,0,0.95), 0 0 5px rgba(0,0,0,0.8)',
+                          textShadow: 'none',
                           background: 'transparent',
                           padding: '0 4px',
                           boxSizing: 'border-box',
@@ -5173,7 +5307,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         fontWeight: getFontWeightForFamily(captionFont) as any,
                         letterSpacing: '0.03em',
                         textAlign: 'center',
-                        textShadow: '0 0 2px #000, 0 1px 3px rgba(0,0,0,0.95), 0 0 5px rgba(0,0,0,0.8)',
+                        textShadow: 'none',
                         display: 'inline-block',
                       }}
                     >
@@ -5330,7 +5464,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       background: isMuted ? 'rgba(var(--primary-rgb), 0.15)' : 'var(--bg-main)',
                       border: isMuted ? '1px solid var(--primary)' : '1px solid var(--border-color)',
                       color: isMuted ? 'var(--primary)' : '#ffffff',
-                      boxShadow: isMuted ? '0 0 8px rgba(var(--primary-rgb), 0.35)' : 'none',
+                      boxShadow: isMuted ? 'none' : 'none',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -5371,7 +5505,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       background: isLooping ? 'rgba(var(--primary-rgb), 0.2)' : 'var(--bg-main)',
                       border: isLooping ? '1px solid var(--primary)' : '1px solid var(--border-color)',
                       color: isLooping ? 'var(--primary)' : 'var(--text-muted)',
-                      boxShadow: isLooping ? '0 0 8px rgba(var(--primary-rgb), 0.45)' : 'none',
+                      boxShadow: isLooping ? 'none' : 'none',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
@@ -5397,7 +5531,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   background: 'rgba(0, 229, 255, 0.15)',
                   border: '1px solid #00e5ff',
                   color: '#00e5ff',
-                  boxShadow: '0 0 8px rgba(0, 229, 255, 0.35)',
+                  boxShadow: 'none',
                   fontWeight: 700,
                   borderRadius: 'var(--radius)'
                 }}>
@@ -5446,6 +5580,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       </option>
                       <option value="qsv" disabled={hardwareInfo?.support && !hardwareInfo.support.qsv}>
                         {t.studio.hwQsv} {hardwareInfo?.support?.qsv ? `(${t.studio.hwSupportedPill})` : `(${t.studio.hwUnavailablePill})`}
+                      </option>
+                      <option value="videotoolbox" disabled={!hardwareInfo?.support?.videotoolbox}>
+                        Apple VideoToolbox {hardwareInfo?.support?.videotoolbox ? `(${t.studio.hwSupportedPill})` : `(${t.studio.hwUnavailablePill})`}
                       </option>
                       <option value="cpu">
                         {t.studio.hwCpu} ({t.studio.hwSupportedPill})
@@ -5616,7 +5753,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', textAlign: 'left' }}>
-              <span style={{ fontSize: '1.15rem' }}>[!]</span>
+              <span style={{ fontSize: '1.15rem' }}>!</span>
               <span style={{ fontSize: '0.79rem', color: '#fbbf24', fontWeight: 500, lineHeight: 1.4 }}>
                 {t.cookieWarning.studioBannerWarning}
               </span>
@@ -5644,7 +5781,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
         <div style={{ display: 'flex', gap: '0.65rem', width: '100%', alignItems: 'stretch' }}>
           <button
             className="studio-btn-render glowing-btn big-render-cta"
-            onClick={handleLaunch}
+            onClick={() => handleLaunch()}
             disabled={isRendering || batchProgress?.overall_status === 'running' || batchProgress?.overall_status === 'cancelling' || selectedClips.length === 0}
             style={{ flex: (batchProgress?.overall_status === 'running' || batchProgress?.overall_status === 'cancelling') ? '1 1 auto' : '1 1 100%' }}
           >
@@ -5686,7 +5823,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '0.45rem',
-                boxShadow: '0 0 16px rgba(220, 38, 38, 0.45)',
+                boxShadow: 'none',
                 transition: 'all 0.2s ease',
               }}
               title={t.studio.cancelRenderBtn || "Batal Render"}
@@ -5863,7 +6000,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 <h4 className="batch-queue-title">{t.studio?.sourcePrep?.stage2Title || t.studio.batchQueueTitle}</h4>
                 {batchProgress.overall_status === 'running' && (
                   <span className="queue-generating-pill">
-                    <span className="queue-pulse-dot"></span> * GENERATING VIDEO...
+                    <span className="queue-pulse-dot"></span> Rendering video…
                   </span>
                 )}
                 {batchProgress.overall_status === 'cancelling' && (
@@ -5873,7 +6010,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 )}
                 {batchProgress.overall_status === 'cancelled' && (
                   <span className="queue-generating-pill" style={{ borderColor: '#ef4444', color: '#fca5a5' }}>
-                    {t.studio.statusCancelledShort || "[x] Dibatalkan"}
+                    {t.studio.statusCancelledShort || "Dibatalkan"}
                   </span>
                 )}
               </div>
@@ -5910,7 +6047,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '0.3rem 0.65rem',
                     borderRadius: '6px',
                     cursor: (isCancellingRender || batchProgress.overall_status === 'cancelling') ? 'not-allowed' : 'pointer',
-                    boxShadow: '0 0 8px rgba(239, 68, 68, 0.3)',
+                    boxShadow: 'none',
                     transition: 'all 0.2s ease',
                   }}
                   title={t.studio.cancelRenderBtn || "Batal Render"}
@@ -5938,14 +6075,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '0.3rem 0.65rem',
                     borderRadius: '6px',
                     cursor: 'pointer',
-                    boxShadow: '0 0 10px rgba(245, 158, 11, 0.35)',
+                    boxShadow: 'none',
                     transition: 'all 0.2s ease',
                   }}
                   title="Retry failed or cancelled clips in this batch"
                 >
                   {t.studio.retryAllFailedBtn
                     ? t.studio.retryAllFailedBtn(batchProgress.clips.filter(c => c.status === 'error' || c.status === 'cancelled').length)
-                    : `[~] Retry (${batchProgress.clips.filter(c => c.status === 'error' || c.status === 'cancelled').length})`}
+                    : `Retry (${batchProgress.clips.filter(c => c.status === 'error' || c.status === 'cancelled').length})`}
                 </button>
               )}
 
@@ -5966,11 +6103,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '0.3rem 0.65rem',
                     borderRadius: '6px',
                     textDecoration: 'none',
-                    boxShadow: '0 0 12px rgba(16, 185, 129, 0.35)',
+                    boxShadow: 'none',
                     cursor: 'pointer',
                   }}
                 >
-                  [PKG] ZIP
+                  ZIP
                 </a>
               )}
 
@@ -6003,7 +6140,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               justifyContent: 'space-between',
               gap: '0.45rem',
               fontWeight: 600,
-              boxShadow: '0 0 10px rgba(255, 30, 39, 0.25)'
+              boxShadow: 'none'
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                 <AlertTriangle size={15} color="#ff1e27" />
@@ -6022,7 +6159,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '3px 9px',
                     borderRadius: 'var(--radius)',
                     cursor: 'pointer',
-                    boxShadow: '0 0 8px rgba(245, 158, 11, 0.35)',
+                    boxShadow: 'none',
                     flexShrink: 0,
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -6125,7 +6262,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '0.4rem',
-                      boxShadow: isRunning ? '0 0 15px rgba(255, 94, 58, 0.08)' : 'none',
+                      boxShadow: isRunning ? 'none' : 'none',
                       transition: 'all 0.3s ease'
                     }}
                   >
@@ -6175,7 +6312,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 gap: '0.25rem'
                               }}
                             >
-                              <X size={11} /> {t.studio.statusCancelledShort || '[x] Dibatalkan'}
+                              <X size={11} /> {t.studio.statusCancelledShort || 'Dibatalkan'}
                             </span>
                             {onRetryClip && batchProgress.overall_status !== 'running' && batchProgress.overall_status !== 'cancelling' && (
                               <button
@@ -6321,7 +6458,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         {/* Live Activity Detail Ticker */}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.3rem', fontSize: '0.66rem', color: '#94a3b8' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            <span style={{ color: '#ff7e5f', fontWeight: 800 }}>&gt;_</span>
+                            <span style={{ color: '#ff7e5f', fontWeight: 800 }}></span>
                             <span style={{ color: '#e2e8f0' }}>{clip.step_detail || clip.error_message || "Sedang memproses..."}</span>
                           </span>
                           {clip.eta_sec !== undefined && clip.eta_sec > 0 && (
