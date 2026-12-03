@@ -42,6 +42,7 @@ class CampaignContext(BaseModel):
     max_duration: Optional[float] = Field(None, ge=0, le=600)
     hashtags: List[str] = Field(default_factory=list)
     tag_accounts: List[str] = Field(default_factory=list)
+    competitors: List[str] = Field(default_factory=list, max_length=30)
 
 
 class AnalyzeRequest(BaseModel):

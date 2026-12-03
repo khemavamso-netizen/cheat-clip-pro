@@ -54,6 +54,9 @@ import type {
   TranscriptLine,
 } from '../types';
 import { CAPTION_LEAD_SEC, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from '../services/captionUtils';
+import { checkRenderAgainstCampaign, getActivePreset, POST_PLATFORM_IDS, type PostPlatformId } from '../utils/campaignPresets';
+import { markPosted } from '../utils/postTracker';
+import PostTracker from './PostTracker';
 
 interface CaptionWord {
   text: string;
@@ -299,6 +302,7 @@ export interface StudioPreferences {
   speakerBadges?: boolean;
   speakerBadgeSide?: 'left' | 'right';
   speakerBadgeY?: number;
+  gameplayCamsTop?: boolean;
   handleEnabled?: boolean;
   handleText?: string;
   handleSize?: number;
@@ -310,6 +314,7 @@ export interface StudioPreferences {
   seriesMode?: boolean;
   autoCover?: boolean;
   abVariants?: boolean;
+  varyTemplates?: boolean;
   brollSource?: 'library' | 'ai' | 'both';
   aiKeywords?: boolean;
   aiPunchZoom?: boolean;
@@ -404,6 +409,7 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   speakerBadges: false,
   speakerBadgeSide: 'left',
   speakerBadgeY: 15.5,
+  gameplayCamsTop: true,
   handleEnabled: false,
   handleText: '',
   handleSize: 44,
@@ -415,6 +421,7 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   seriesMode: false,
   autoCover: false,
   abVariants: false,
+  varyTemplates: false,
   brollSource: 'library',
   aiKeywords: false,
   aiPunchZoom: false,
@@ -475,7 +482,13 @@ export interface LaunchOverrides {
   renderMode?: 'separate' | 'merged';
   compilationTitle?: string;
   transitionWhoosh?: boolean;
+  /** Launched by auto-finish / compilation: no confirmation dialogs. */
+  auto?: boolean;
 }
+
+/** Caption styles rotated across clips by "vary every clip" (so clips are not near-identical). */
+const VARY_STYLES: CaptionStyle[] = ['viral_pop', 'beast_punch', 'electric_cyan', 'golden_aura', 'pill_box', 'cyber_violet'];
+const VARY_HOOKS: HookIntroStyle[] = ['quote', 'teaser', 'title'];
 
 export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   videoUrl,
@@ -542,6 +555,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [autoSplit, setAutoSplit] = useState<boolean>(() => getSavedStudioPreferences().autoSplit ?? DEFAULT_STUDIO_PREFS.autoSplit ?? true);
   const [speakerColors, setSpeakerColors] = useState<boolean>(() => getSavedStudioPreferences().speakerColors ?? DEFAULT_STUDIO_PREFS.speakerColors ?? true);
   const [speakerBadges, setSpeakerBadges] = useState<boolean>(() => getSavedStudioPreferences().speakerBadges ?? false);
+  const [gameplayCamsTop, setGameplayCamsTop] = useState<boolean>(() => getSavedStudioPreferences().gameplayCamsTop ?? true);
   const [handleEnabled, setHandleEnabled] = useState<boolean>(() => getSavedStudioPreferences().handleEnabled ?? false);
   const [handleText, setHandleText] = useState<string>(() => getSavedStudioPreferences().handleText ?? '');
   const [handleSize, setHandleSize] = useState<number>(() => getSavedStudioPreferences().handleSize ?? 44);
@@ -553,6 +567,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
   const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
   const [abVariants, setAbVariants] = useState<boolean>(() => getSavedStudioPreferences().abVariants ?? false);
+  const [varyTemplates, setVaryTemplates] = useState<boolean>(() => getSavedStudioPreferences().varyTemplates ?? false);
   const [brollSource, setBrollSource] = useState<'library' | 'ai' | 'both'>(() => getSavedStudioPreferences().brollSource ?? 'library');
   const [aiKeywords, setAiKeywords] = useState<boolean>(() => getSavedStudioPreferences().aiKeywords ?? false);
   const [aiPunchZoom, setAiPunchZoom] = useState<boolean>(() => getSavedStudioPreferences().aiPunchZoom ?? false);
@@ -2077,6 +2092,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   // Settings changed after a render started? (a running render keeps the settings it was launched with)
   const [prefsSig, setPrefsSig] = useState('');
   const [launchSig, setLaunchSig] = useState('');
+  const [campaignNote, setCampaignNote] = useState('');
+  const [postPlatform, setPostPlatform] = useState<PostPlatformId>(() => getActivePreset()?.platforms?.[0] || 'tiktok');
+  const notifyCampaign = (msg: string) => setCampaignNote(msg);
   const launchSigRef = useRef('');
   useEffect(() => { launchSigRef.current = prefsSig; }, [prefsSig]);
 
@@ -2106,6 +2124,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       speakerBadges,
       speakerBadgeSide,
       speakerBadgeY,
+      gameplayCamsTop,
       handleEnabled,
       handleText,
       handleSize,
@@ -2117,6 +2136,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       seriesMode,
       autoCover,
       abVariants,
+      varyTemplates,
       brollSource,
       aiKeywords,
       aiPunchZoom,
@@ -2180,6 +2200,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     speakerBadges,
     speakerBadgeSide,
     speakerBadgeY,
+    gameplayCamsTop,
     handleEnabled,
     handleText,
     handleSize,
@@ -2191,6 +2212,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     seriesMode,
     autoCover,
     abVariants,
+    varyTemplates,
     brollSource,
     aiKeywords,
     aiPunchZoom,
@@ -2259,6 +2281,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setAutoCover(false);
     setAbVariants(false);
     setBrollSource('library');
+    setVaryTemplates(false);
     setAiKeywords(false);
     setAiPunchZoom(false);
     setAiBroll(false);
@@ -2327,6 +2350,28 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     const seriesOn = seriesMode && launchMode === 'separate' && baseClips.length > 1;
     const ordered = seriesOn ? [...baseClips].sort((a, b) => a.start_time - b.start_time) : baseClips;
     const withSeries = ordered.map((c, i) => seriesOn ? { ...c, series_index: i + 1, series_total: ordered.length } : c);
+    // Vary every clip: rotate caption style and hook card so a batch is never "substantially identical"
+    const varyOn = varyTemplates && launchMode === 'separate' && withSeries.length > 1 && !(abVariants && launchMode === 'separate');
+    if (varyOn) {
+      withSeries.forEach((c, i) => {
+        const style = VARY_STYLES[(VARY_STYLES.indexOf(captionStyle) + i + VARY_STYLES.length) % VARY_STYLES.length] || captionStyle;
+        Object.assign(c, {
+          caption_style_override: i === 0 ? undefined : style,
+          hook_intro_text: hookIntroStyle === 'off' ? c.hook_intro_text : buildHookText(c, VARY_HOOKS[i % VARY_HOOKS.length], hookIntroText, language),
+        });
+      });
+    }
+    // Campaign rules: durations, logo, song, AI, start date (confirm before rendering a clip that would be rejected)
+    const campaign = getActivePreset();
+    const aiBlocked = campaign?.aiAllowed === false;
+    const issues = checkRenderAgainstCampaign(campaign, withSeries, {
+      aiVisuals: aiBroll && brollSource !== 'library', hasBgm: Boolean(bgmFilePath),
+    });
+    if (issues.length && !overrides?.auto) {
+      const lines = issues.map((x) => `${x.level === 'error' ? '✖' : '⚠'} ${t.studio.campaignIssues[x.code as keyof typeof t.studio.campaignIssues] || x.code}${x.detail ? ` — ${x.detail}` : ''}`);
+      if (issues.some((x) => x.level === 'error') && !window.confirm(`${t.studio.campaignCheckTitle(campaign?.name || '')}\n\n${lines.join('\n')}\n\n${t.studio.campaignCheckConfirm}`)) return;
+      if (!issues.some((x) => x.level === 'error')) notifyCampaign(lines.join('  ·  '));
+    }
     // A/B: a second version of every clip with another caption style and hook card
     const abOn = abVariants && launchMode === 'separate';
     const enrichedSelectedClips = abOn
@@ -2368,7 +2413,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       speakerBadges,
       speakerBadgeSide,
       speakerBadgeY,
-      brollSource,
+      brollSource: aiBlocked ? 'library' : brollSource,
       aiKeywords,
       aiPunchZoom,
       aiBroll,
@@ -2400,6 +2445,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       subtitlePositionMode,
       subtitleCenterYPercent: safeSubCenterY,
       selectedClips: enrichedSelectedClips,
+      gameplayCamsTop,
       handleEnabled: handleEnabled && Boolean(handleText.trim()),
       handleText: handleText.trim(),
       handleSize,
@@ -2455,7 +2501,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     if (autoLaunchOverrides?.clips?.length) {
       if (isRendering) return;
       handledAutoLaunchRef.current = autoLaunchToken;
-      handleLaunchRef.current({ ...autoLaunchOverrides, safeZone: autoLaunchSafeZone });
+      handleLaunchRef.current({ ...autoLaunchOverrides, safeZone: autoLaunchSafeZone, auto: true });
       onAutoLaunchHandled?.();
       return;
     }
@@ -2465,7 +2511,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     if (!inSync) return;
     handledAutoLaunchRef.current = autoLaunchToken;
     // Render with the target platform's safe zone, then show it in the Studio controls too.
-    handleLaunchRef.current(autoLaunchSafeZone ? { safeZone: autoLaunchSafeZone } : undefined);
+    handleLaunchRef.current({ safeZone: autoLaunchSafeZone, auto: true });
     if (autoLaunchSafeZone) queueMicrotask(() => setSafeZone(autoLaunchSafeZone));
     onAutoLaunchHandled?.();
   }, [autoLaunchToken, autoLaunchSafeZone, autoLaunchOverrides, selectedClips, markedClips, isRendering, onAutoLaunchHandled]);
@@ -2899,7 +2945,31 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               >
                 {t.studio.streamerScreenBubble}
               </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'gameplay_speakers' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('gameplay_speakers');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'gameplay_speakers');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerGameplay}
+              </button>
             </div>
+
+            {streamerPreset === 'gameplay_speakers' && (
+              <div className="gameplay-pos">
+                <span>{t.studio.gameplayCamsPos}</span>
+                <div className="toggle-pill-group" style={{ display: 'flex', gap: '0.35rem' }}>
+                  <button type="button" className={`pill-btn ${gameplayCamsTop ? 'active' : ''}`} onClick={() => setGameplayCamsTop(true)}>{t.studio.gameplayCamsTopLbl}</button>
+                  <button type="button" className={`pill-btn ${!gameplayCamsTop ? 'active' : ''}`} onClick={() => setGameplayCamsTop(false)}>{t.studio.gameplayCamsBottomLbl}</button>
+                </div>
+                <p className="safe-zone-hint">{t.studio.gameplayHint}</p>
+              </div>
+            )}
 
             {isNewLayout(streamerPreset) && (
               <p className="layout-hint">
@@ -3057,6 +3127,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               <button type="button" className={`pill-btn ${seriesMode ? 'active' : ''}`} onClick={() => setSeriesMode(v => !v)} title={t.studio.seriesModeHint}>{t.studio.seriesMode}</button>
               <button type="button" className={`pill-btn ${autoCover ? 'active' : ''}`} onClick={() => setAutoCover(v => !v)} title={t.studio.autoCoverHint}>{t.studio.autoCover}</button>
               <button type="button" className={`pill-btn ${abVariants ? 'active' : ''}`} onClick={() => setAbVariants(v => !v)} title={t.studio.abVariantsHint}>{t.studio.abVariants}</button>
+              <button type="button" className={`pill-btn ${varyTemplates ? 'active' : ''}`} onClick={() => setVaryTemplates(v => !v)} title={t.studio.varyTemplatesHint}>{t.studio.varyTemplates}</button>
             </div>
             <p className="safe-zone-hint">{seriesMode ? t.studio.seriesModeHint : abVariants ? t.studio.abVariantsHint : t.studio.finishingHint}</p>
           </div>
@@ -5642,6 +5713,13 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       {streamerPreset === 'four_speaker' && [0, 1, 2, 3].map(i => (
                         <div key={i} className="layout-tile" style={{ top: `${Math.floor(i / 2) * 50}%`, left: `${(i % 2) * 50}%`, width: '50%', height: '50%' }}>SPEAKER {i + 1}</div>
                       ))}
+                      {streamerPreset === 'gameplay_speakers' && (
+                        <>
+                          <div className="layout-tile" style={{ top: gameplayCamsTop ? 0 : '50%', left: 0, width: '50%', height: '50%' }}>SPEAKER 1</div>
+                          <div className="layout-tile" style={{ top: gameplayCamsTop ? 0 : '50%', left: '50%', width: '50%', height: '50%' }}>SPEAKER 2</div>
+                          <div className="layout-tile" style={{ top: gameplayCamsTop ? '50%' : 0, left: 0, width: '100%', height: '50%' }}>GAMEPLAY</div>
+                        </>
+                      )}
                       {streamerPreset === 'screen_bubble' && (
                         <>
                           <div className="layout-tile" style={{ top: '20.8%', left: 0, width: '100%', height: '31.7%' }}>SCREEN</div>
@@ -6240,6 +6318,13 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 </div>
               </div>
 
+              {campaignNote && (
+                <div className="settings-changed-note">
+                  <span>{campaignNote}</span>
+                  <button type="button" className="pill-btn" onClick={() => setCampaignNote('')}>×</button>
+                </div>
+              )}
+
               {batchProgress && launchSig && prefsSig && launchSig !== prefsSig && (
                 <div className="settings-changed-note">
                   <span>{isRendering ? t.studio.settingsChangedRunning : t.studio.settingsChangedDone}</span>
@@ -6301,6 +6386,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         <div key={i} className="recent-file-row">
                           <span className="file-idx">#{i + 1}</span>
                           <span className="file-name" title={c.title}>{c.title}</span>
+                          {c.similar_to && (
+                            <span className="similar-chip" title={t.studio.similarTooltip(c.similar_to.title || '', Math.round(c.similar_to.score * 100))}>
+                              ⚠ {t.studio.similarShort(Math.round(c.similar_to.score * 100))}
+                            </span>
+                          )}
                           {c.download_url && (
                             <a
                               href={dlUrlWithTitle}
@@ -6316,12 +6406,29 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                               🖼️ Cover
                             </a>
                           )}
+                          {c.proof_url && (
+                            <a href={c.proof_url} download={`${finalClipName} (proof).json`} className="quick-dl-btn" title={t.studio.proofTooltip}>
+                              📄
+                            </a>
+                          )}
+                          <button type="button" className="quick-dl-btn" title={t.studio.markPostedTooltip}
+                            onClick={() => markPosted(finalClipName, c.download_url, postPlatform, getActivePreset())}>
+                            📤 {t.studio.markPosted}
+                          </button>
                         </div>
                       );
                     })}
                   </div>
+                  <div className="post-platform-pick">
+                    <span>{t.studio.postedOn}</span>
+                    <select value={postPlatform} onChange={(e) => setPostPlatform(e.target.value as PostPlatformId)}>
+                      {POST_PLATFORM_IDS.map((pl) => <option key={pl} value={pl}>{pl}</option>)}
+                    </select>
+                  </div>
                 </div>
               )}
+
+              <PostTracker labels={t.studio.postTracker} lang={language === 'en' ? 'en' : 'id'} />
             </div>
           </div>
         </div>

@@ -12,7 +12,7 @@ import type { StreamerPreset } from '../types';
  * Geometry mirrors backend/video/multi_layouts.py - keep both in sync.
  */
 export const MULTI_SPEAKER_PRESETS: StreamerPreset[] = ['two_speaker', 'three_speaker', 'four_speaker'];
-export const NEW_LAYOUT_PRESETS: StreamerPreset[] = [...MULTI_SPEAKER_PRESETS, 'screen_bubble'];
+export const NEW_LAYOUT_PRESETS: StreamerPreset[] = [...MULTI_SPEAKER_PRESETS, 'screen_bubble', 'gameplay_speakers'];
 
 /** Presets whose facecam defaults to the bottom-right corner. */
 export const FACECAM_PRESETS: StreamerPreset[] = ['split_top_cam', 'pip_corner', 'screen_bubble'];
@@ -26,6 +26,7 @@ export const LAYOUT_DEFAULT_POSITIONS: Record<string, { titleY: number; subtitle
   three_speaker: { titleY: 4.5, subtitleY: 18.0 },
   four_speaker: { titleY: 4.5, subtitleY: 18.0 },
   screen_bubble: { titleY: 7.0, subtitleY: 14.0 },
+  gameplay_speakers: { titleY: 4.5, subtitleY: 46.0 },
 };
 
 // screen_bubble geometry on the 1080x1920 canvas

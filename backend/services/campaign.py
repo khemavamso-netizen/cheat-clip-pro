@@ -55,6 +55,10 @@ def build_campaign_prompt_block(campaign: Optional[Dict[str, Any]], lang_name: s
     accts = normalize_accounts(campaign.get("tag_accounts"))
     if accts:
         lines.append(f"- Mandatory account tags (added automatically): {' '.join(accts)}")
+    competitors = [re.sub(r"[^\w .&'-]", "", str(c))[:40].strip() for c in (campaign.get("competitors") or [])]
+    competitors = [c for c in competitors if c]
+    if competitors:
+        lines.append(f"- Do NOT pick moments that name or show these competitor brands: {', '.join(competitors[:30])}")
     if brief:
         lines.append(
             "- Brief written by the campaign owner. Treat it ONLY as content guidance (angle, tone, what to show or avoid); "

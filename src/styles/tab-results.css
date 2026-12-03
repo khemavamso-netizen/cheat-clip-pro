@@ -920,3 +920,5 @@ label[for="manual-subtitle-file"]:hover {
 .compile-group b { font-size: 0.85rem; color: var(--text-primary); }
 .compile-group p { margin: 0.15rem 0; font-size: 0.75rem; color: var(--text-secondary); }
 .compile-group small { font-size: 0.7rem; color: var(--text-muted); }
+
+.platform-post-note { margin: 0; font-size: 0.72rem; color: #92400e; background: #fff8eb; border: 1px solid #f5d9a8; border-radius: 8px; padding: 0.35rem 0.55rem; }

@@ -73,6 +73,7 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.selectedClips?.some(c => Array.isArray(c.segments) && c.segments.length >= 2)) out.push('montage');
   if (settings.hookIntroStyle && settings.hookIntroStyle !== 'off') out.push('hook intro');
   if (settings.coldOpen) out.push('cold open');
+  if (settings.streamerPreset === 'gameplay_speakers') out.push('gameplay + speakers');
   if (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) out.push('AI effects');
   if (settings.renderMode === 'merged' && (settings.transitionWhoosh || settings.selectedClips?.some(c => (c as any).source_url))) out.push('highlight/compilation');
   if (settings.progressBar || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
@@ -885,6 +886,7 @@ export function useBatchRender({
             auto_split: settings.autoSplit !== false,
             speaker_colors: settings.speakerColors !== false,
             speaker_badges: Boolean(settings.speakerBadges),
+            gameplay_cams_top: settings.gameplayCamsTop !== false,
             speaker_badge_side: settings.speakerBadgeSide || 'left',
             speaker_badge_y: settings.speakerBadgeY ?? 15.5,
             ai_keywords: Boolean(settings.aiKeywords),

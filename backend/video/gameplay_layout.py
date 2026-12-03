@@ -131,11 +131,12 @@ def build_gameplay_graph(cams: Sequence[Dict[str, float]], rings: Sequence[Seque
                  f"scale={HALF_W}:{HALF_H}:flags=lanczos,setsar=1[gp_game]")
     for i, (cam, (_, _, tw, th)) in enumerate(zip(cams[:n], grid)):
         aspect = tw / th
-        # window around the face: ~3.4 face heights tall, face in the upper part of the tile
-        ch = f"min(ih,max(ih*0.12,ih*{cam['h'] * 3.4:.4f}))"
+        # window around the face: head-and-shoulders (~2.6 face heights) so the gameplay around a small
+        # webcam overlay does not bleed into the tile
+        ch = f"min(ih,max(ih*0.1,ih*{cam['h'] * 2.6:.4f}))"
         cw = f"min(iw,{ch}*{aspect:.5f})"
         x = f"max(0,min(iw-ow,iw*{cam['cx']:.4f}-ow/2))"
-        y = f"max(0,min(ih-oh,ih*{cam['cy']:.4f}-oh*0.42))"
+        y = f"max(0,min(ih-oh,ih*{cam['cy']:.4f}-oh*0.45))"
         ring = ""
         wins = rings[i] if i < len(rings) else []
         if wins:

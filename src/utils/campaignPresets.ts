@@ -10,7 +10,35 @@ export interface CampaignPreset {
   ctaText: string;
   ctaSeconds: number;
   logoDataUrl?: string;  // small logo kept as data URL (uploaded to the server only at render time)
+  // Marketplace rules (Clippo / Konten.com / Content Rewards briefs). All optional for older presets.
+  marketplace?: Marketplace;
+  platforms?: PostPlatformId[];      // where clips may be posted
+  cpm?: number | null;               // pay per 1,000 views
+  currency?: 'IDR' | 'USD';
+  feePct?: number;                   // platform fee taken from earnings
+  minViews?: number | null;          // views a clip needs before it pays
+  maxViewsPerClip?: number | null;   // paid-view cap per clip
+  disclosure?: string;               // '#Iklan', '#Ad', 'Paid partnership'...
+  competitors?: string;              // brands that must not appear (free text)
+  startDate?: string;                // YYYY-MM-DD: clips posted before this do not count
+  aiAllowed?: boolean;               // false: no AI-generated visuals (AI B-roll / effects)
+  requireLogo?: boolean;             // logo campaigns: the brand logo must be in the clip
+  requireSound?: boolean;            // sound campaigns: the campaign song must be in the clip
+  claimWindowMin?: number | null;    // submit the post link within N minutes of posting
+  retentionDays?: number | null;     // keep the post public at least N days
 }
+
+export type Marketplace = 'clippo' | 'konten' | 'contentrewards' | 'other';
+export type PostPlatformId = 'tiktok' | 'reels' | 'shorts' | 'threads' | 'x';
+export const POST_PLATFORM_IDS: PostPlatformId[] = ['tiktok', 'reels', 'shorts', 'threads', 'x'];
+
+/** Defaults taken from each marketplace's public terms (Dec 2026); the brief can override them. */
+export const MARKETPLACE_DEFAULTS: Record<Marketplace, Partial<CampaignPreset>> = {
+  clippo: { platforms: ['tiktok', 'reels'], currency: 'IDR', feePct: 13, minViews: 1000, claimWindowMin: null, retentionDays: 180 },
+  konten: { platforms: ['tiktok', 'reels', 'shorts', 'threads'], currency: 'IDR', feePct: 20, minViews: 10000, claimWindowMin: 24 * 60, retentionDays: 5 },
+  contentrewards: { platforms: ['tiktok', 'reels', 'shorts', 'x'], currency: 'USD', feePct: 10, minViews: null, claimWindowMin: 30, retentionDays: 30 },
+  other: { platforms: ['tiktok', 'reels', 'shorts'], currency: 'IDR', feePct: 0 },
+};
 
 const LIST_KEY = 'cheat_clip_campaign_presets';
 const ACTIVE_KEY = 'cheat_clip_campaign_active';
@@ -25,6 +53,12 @@ export const newPreset = (): CampaignPreset => ({
   tagAccounts: '',
   ctaText: '',
   ctaSeconds: 3,
+  marketplace: 'other',
+  ...MARKETPLACE_DEFAULTS.other,
+  aiAllowed: true,
+  disclosure: '',
+  competitors: '',
+  startDate: '',
 });
 
 export function loadPresets(): CampaignPreset[] {
@@ -74,6 +108,7 @@ export function toAnalyzeCampaign(p: CampaignPreset | null) {
     max_duration: p.maxDuration ?? undefined,
     hashtags: splitList(p.hashtags),
     tag_accounts: splitList(p.tagAccounts),
+    competitors: (p.competitors || '').split(',').map((x) => x.trim()).filter(Boolean),
   };
 }
 
@@ -98,4 +133,53 @@ export async function uploadPresetLogo(p: CampaignPreset): Promise<string | null
   } catch {
     return null;
   }
+}
+
+
+/** Hashtags, @mentions and the disclosure label every caption of this campaign must contain. */
+export function mandatoryTags(p: CampaignPreset | null): string[] {
+  if (!p) return [];
+  const tags = splitList(p.hashtags).map((h) => (h.startsWith('#') ? h : '#' + h));
+  const mentions = splitList(p.tagAccounts).map((a) => (a.startsWith('@') ? a : '@' + a));
+  const disclosure = (p.disclosure || '').trim();
+  return [...(disclosure ? [disclosure] : []), ...tags, ...mentions];
+}
+
+export interface Earnings { payableViews: number; gross: number; fee: number; net: number; belowMin: boolean }
+
+/** views x CPM / 1000, capped at the paid-view limit, minus the platform fee; 0 below the minimum. */
+export function estimateEarnings(views: number, p: CampaignPreset | null): Earnings | null {
+  if (!p || !p.cpm) return null;
+  const v = Math.max(0, views);
+  const belowMin = Boolean(p.minViews && v < p.minViews);
+  const payableViews = belowMin ? 0 : (p.maxViewsPerClip ? Math.min(v, p.maxViewsPerClip) : v);
+  const gross = (payableViews / 1000) * p.cpm;
+  const fee = gross * ((p.feePct || 0) / 100);
+  return { payableViews, gross, fee, net: gross - fee, belowMin };
+}
+
+export function formatMoney(n: number, currency: 'IDR' | 'USD' = 'IDR'): string {
+  return currency === 'USD' ? '$' + n.toFixed(2) : 'Rp' + Math.round(n).toLocaleString('id-ID');
+}
+
+export interface CampaignIssue { level: 'error' | 'warn'; code: string; detail?: string }
+
+/** Rules a render would break, checked before rendering (durations, logo, sound, AI, start date). */
+export function checkRenderAgainstCampaign(
+  p: CampaignPreset | null,
+  clips: { start_time: number; end_time: number; title?: string }[],
+  opts: { aiVisuals: boolean; hasBgm: boolean },
+): CampaignIssue[] {
+  if (!p) return [];
+  const out: CampaignIssue[] = [];
+  for (const c of clips) {
+    const w = durationWarning(c.end_time - c.start_time, p);
+    if (w) out.push({ level: 'error', code: w, detail: (c.title || '').slice(0, 40) + ' (' + Math.round(c.end_time - c.start_time) + 's)' });
+  }
+  if (p.requireLogo && !p.logoDataUrl) out.push({ level: 'error', code: 'no_logo' });
+  if (p.requireSound && !opts.hasBgm) out.push({ level: 'error', code: 'no_sound' });
+  if (p.aiAllowed === false && opts.aiVisuals) out.push({ level: 'warn', code: 'ai_disabled' });
+  if (!mandatoryTags(p).length) out.push({ level: 'warn', code: 'no_tags' });
+  if (p.startDate && new Date(p.startDate + 'T00:00:00').getTime() > Date.now()) out.push({ level: 'warn', code: 'not_started', detail: p.startDate });
+  return out;
 }

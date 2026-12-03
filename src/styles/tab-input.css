@@ -522,3 +522,10 @@
   padding-right: 0.5rem;
 }
 
+
+/* Campaign rules + earnings estimate */
+.campaign-calc { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; font-size: 0.8rem; color: var(--text-secondary); padding: 0.5rem 0.65rem; border-radius: 10px; background: var(--bg-surface-hover); }
+.campaign-calc input { width: 120px; height: 34px; }
+.campaign-calc b { color: var(--text-primary); }
+.campaign-checks { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; font-size: 0.8rem; color: var(--text-secondary); }
+.campaign-checks label { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }

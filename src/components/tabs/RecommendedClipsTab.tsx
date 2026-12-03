@@ -1663,6 +1663,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                                         copy: t.results.copyPostReady,
                                         copyTooltip: t.results.copyCaptionTooltip,
                                         platforms: t.results.postPlatforms,
+                                        campaignNote: t.results.campaignCaptionNote,
                                       }}
                                     />
                                   )}

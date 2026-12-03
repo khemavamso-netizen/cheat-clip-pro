@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useLanguage } from '../locales';
 import type { CampaignPreset } from '../utils/campaignPresets';
 import {
-  loadPresets, savePresets, getActiveId, setActiveId, newPreset,
+  loadPresets, savePresets, getActiveId, setActiveId, newPreset, MARKETPLACE_DEFAULTS, POST_PLATFORM_IDS,
+  estimateEarnings, formatMoney, type Marketplace,
 } from '../utils/campaignPresets';
 
 const MAX_LOGO_BYTES = 600 * 1024;
@@ -17,6 +18,9 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
   });
   const [draft, setDraft] = useState<CampaignPreset | null>(null);
   const [error, setError] = useState('');
+  const [calcViews, setCalcViews] = useState(50000);
+  const active = presets.find((p) => p.id === activeId) || null;
+  const est = estimateEarnings(calcViews, active);
 
   const select = (id: string) => { setActive(id); setActiveId(id); };
 
@@ -73,8 +77,32 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
       </div>
       {error && <span style={{ color: 'var(--danger, #f87171)', fontSize: '0.75rem' }}>{error}</span>}
 
+      {active && !draft && active.cpm ? (
+        <div className="campaign-calc">
+          <span>{c.calcTitle}</span>
+          <input className="form-input" type="number" min={0} step={1000} value={calcViews}
+            onChange={(e) => setCalcViews(Math.max(0, Number(e.target.value) || 0))} />
+          <span>{c.calcViews}</span>
+          {est && (
+            <b>
+              {est.belowMin
+                ? c.calcBelowMin(active.minViews || 0)
+                : `≈ ${formatMoney(est.net, active.currency)} (${c.calcAfterFee(active.feePct || 0)})`}
+            </b>
+          )}
+        </div>
+      ) : null}
+
       {draft && (
         <div className="campaign-editor" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.75rem', border: '1px solid var(--border, #333)', borderRadius: 10 }}>
+          <div style={field}><span style={lbl}>{c.marketplace}</span>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {(['clippo', 'konten', 'contentrewards', 'other'] as Marketplace[]).map((m) => (
+                <button key={m} type="button" className={`pill-btn ${draft.marketplace === m ? 'active' : ''}`}
+                  onClick={() => setDraft({ ...draft, marketplace: m, ...MARKETPLACE_DEFAULTS[m] })}>{c.marketplaces[m]}</button>
+              ))}
+            </div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{c.marketplaceHint}</span></div>
           <div style={field}><span style={lbl}>{c.name}</span>
             <input className="form-input" value={draft.name} placeholder={c.namePlaceholder}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></div>
@@ -88,6 +116,64 @@ export function CampaignPanel({ disabled }: { disabled?: boolean }) {
             <div style={{ ...field, flex: 1 }}><span style={lbl}>{c.maxDuration}</span>
               <input className="form-input" type="number" min={0} max={600} value={draft.maxDuration ?? ''}
                 onChange={(e) => setDraft({ ...draft, maxDuration: num(e.target.value) })} /></div>
+          </div>
+          <div style={field}><span style={lbl}>{c.platforms}</span>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {POST_PLATFORM_IDS.map((pl) => {
+                const on = (draft.platforms || []).includes(pl);
+                return (
+                  <button key={pl} type="button" className={`pill-btn ${on ? 'active' : ''}`}
+                    onClick={() => setDraft({ ...draft, platforms: on ? (draft.platforms || []).filter((x) => x !== pl) : [...(draft.platforms || []), pl] })}>
+                    {c.platformNames[pl]}
+                  </button>
+                );
+              })}
+            </div></div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div style={{ ...field, flex: 1, minWidth: 110 }}><span style={lbl}>CPM ({draft.currency || 'IDR'} / 1K views)</span>
+              <input className="form-input" type="number" min={0} step="any" value={draft.cpm ?? ''}
+                onChange={(e) => setDraft({ ...draft, cpm: e.target.value === '' ? null : Math.max(0, Number(e.target.value)) })} /></div>
+            <div style={{ ...field, flex: 1, minWidth: 90 }}><span style={lbl}>{c.currency}</span>
+              <select className="form-input" value={draft.currency || 'IDR'} onChange={(e) => setDraft({ ...draft, currency: e.target.value as 'IDR' | 'USD' })}>
+                <option value="IDR">IDR</option><option value="USD">USD</option>
+              </select></div>
+            <div style={{ ...field, flex: 1, minWidth: 90 }}><span style={lbl}>{c.feePct}</span>
+              <input className="form-input" type="number" min={0} max={50} value={draft.feePct ?? 0}
+                onChange={(e) => setDraft({ ...draft, feePct: Math.min(50, Math.max(0, Number(e.target.value) || 0)) })} /></div>
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div style={{ ...field, flex: 1, minWidth: 120 }}><span style={lbl}>{c.minViews}</span>
+              <input className="form-input" type="number" min={0} value={draft.minViews ?? ''}
+                onChange={(e) => setDraft({ ...draft, minViews: num(e.target.value) })} /></div>
+            <div style={{ ...field, flex: 1, minWidth: 120 }}><span style={lbl}>{c.maxViews}</span>
+              <input className="form-input" type="number" min={0} value={draft.maxViewsPerClip ?? ''}
+                onChange={(e) => setDraft({ ...draft, maxViewsPerClip: num(e.target.value) })} /></div>
+            <div style={{ ...field, flex: 1, minWidth: 120 }}><span style={lbl}>{c.startDate}</span>
+              <input className="form-input" type="date" value={draft.startDate || ''}
+                onChange={(e) => setDraft({ ...draft, startDate: e.target.value })} /></div>
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div style={{ ...field, flex: 1, minWidth: 140 }}><span style={lbl}>{c.claimWindow}</span>
+              <input className="form-input" type="number" min={0} value={draft.claimWindowMin ?? ''}
+                onChange={(e) => setDraft({ ...draft, claimWindowMin: num(e.target.value) })} /></div>
+            <div style={{ ...field, flex: 1, minWidth: 140 }}><span style={lbl}>{c.retentionDays}</span>
+              <input className="form-input" type="number" min={0} value={draft.retentionDays ?? ''}
+                onChange={(e) => setDraft({ ...draft, retentionDays: num(e.target.value) })} /></div>
+          </div>
+          <div style={field}><span style={lbl}>{c.disclosure}</span>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {['', '#Iklan', '#Ad', 'Paid partnership'].map((d) => (
+                <button key={d || 'none'} type="button" className={`pill-btn ${(draft.disclosure || '') === d ? 'active' : ''}`}
+                  onClick={() => setDraft({ ...draft, disclosure: d })}>{d || c.disclosureNone}</button>
+              ))}
+            </div></div>
+          <div style={field}><span style={lbl}>{c.competitors}</span>
+            <input className="form-input" value={draft.competitors || ''} placeholder={c.competitorsPlaceholder}
+              onChange={(e) => setDraft({ ...draft, competitors: e.target.value })} /></div>
+          <div className="campaign-checks">
+            <label><input type="checkbox" checked={draft.aiAllowed !== false} onChange={(e) => setDraft({ ...draft, aiAllowed: e.target.checked })} /> {c.aiAllowed}</label>
+            <label><input type="checkbox" checked={Boolean(draft.requireLogo)} onChange={(e) => setDraft({ ...draft, requireLogo: e.target.checked })} /> {c.requireLogo}</label>
+            <label><input type="checkbox" checked={Boolean(draft.requireSound)} onChange={(e) => setDraft({ ...draft, requireSound: e.target.checked })} /> {c.requireSound}</label>
           </div>
           <div style={field}><span style={lbl}>{c.hashtags}</span>
             <input className="form-input" value={draft.hashtags} placeholder="#brand #campaign"

@@ -4,7 +4,9 @@ import logging
 import os
 import re
 import subprocess
+import time
 import zipfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.config import (
@@ -665,6 +667,35 @@ async def render_single_batch_clip(
         clip_status["download_url"] = f"/api/download-rendered/{out_filename}"
         clip_status["output_path"] = out_path
 
+        # Uniqueness guard + edit proof (clipping marketplaces reject near-identical clips and may ask
+        # for editing history)
+        try:
+            from backend.services.clip_registry import check_and_register, fingerprint, write_proof
+            hashes = await asyncio.to_thread(fingerprint, out_path, duration_sec)
+            similar = await asyncio.to_thread(check_and_register, out_filename, display_title or "", hashes, batch_id)
+            if similar:
+                clip_status["similar_to"] = similar
+                logger.info(f"Clip {idx}: looks like earlier render '{similar['title']}' ({int(similar['score'] * 100)}% of frames)")
+            ass_text = ""
+            if ass_path and os.path.exists(ass_path):
+                with open(ass_path, "r", encoding="utf-8") as fa:
+                    ass_text = fa.read()
+            proof = await asyncio.to_thread(write_proof, out_path, {
+                "rendered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "app": "cheat-clip-pro",
+                "source": {"url": target_url, "start": start_t, "end": end_t, "segments": clip.get("segments")},
+                "title": display_title,
+                "edit": {"keep_segments": keep_segments, "zoom_windows": zoom_windows, "duration": duration_sec,
+                         "moments": {k: v for k, v in (moments_plan or {}).items() if k != "overlays"}},
+                "words": words,
+                "captions_ass": ass_text,
+                "settings": settings.model_dump() if hasattr(settings, "model_dump") else dict(settings),
+            })
+            if proof:
+                clip_status["proof_url"] = f"/api/download-rendered/{Path(proof).name}"
+        except Exception as reg_err:
+            logger.warning(f"Clip registry / proof skipped: {reg_err}")
+
         # Cover image: the most expressive frame of the render + the title
         if bool(getattr(settings, "auto_cover", False)):
             try:
@@ -754,6 +785,11 @@ def update_batch_summary_and_zip(batch_id: str, settings: RenderSettingsModel):
                         title_counts[formatted_name] = count + 1
                         arc_name = f"{formatted_name}.mp4" if count == 0 else f"{formatted_name} ({count}).mp4"
                         zipf.write(fpath, arcname=arc_name)
+                        proof_url = c.get("proof_url")
+                        if proof_url:
+                            ppath = EXPORTS_DIR / proof_url.split("/")[-1]
+                            if ppath.exists():
+                                zipf.write(ppath, arcname="proof/" + arc_name[:-4] + ".json")
                         cover_url = c.get("cover_url")
                         if cover_url:
                             cpath = EXPORTS_DIR / cover_url.split("/")[-1]

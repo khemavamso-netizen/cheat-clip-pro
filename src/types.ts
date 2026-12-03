@@ -99,7 +99,8 @@ export type StreamerPreset =
   | 'two_speaker'
   | 'three_speaker'
   | 'four_speaker'
-  | 'screen_bubble';
+  | 'screen_bubble'
+  | 'gameplay_speakers';
 export type SafeZoneOption = 'off' | 'tiktok' | 'reels' | 'shorts' | 'universal';
 export type FacecamPosition = 'auto' | 'bottom_right' | 'top_right' | 'bottom_left' | 'top_left' | 'center' | 'left' | 'right';
 export type FontSizeOption = 'small' | 'medium' | 'big' | 'custom';
@@ -187,6 +188,7 @@ export interface RenderSettings {
   speakerBadges?: boolean;
   speakerBadgeSide?: 'left' | 'right';
   speakerBadgeY?: number;
+  gameplayCamsTop?: boolean;
   handleEnabled?: boolean;
   handleText?: string;
   handleSize?: number;
@@ -266,6 +268,9 @@ export interface RenderClipStatus {
   eta_sec?: number;
   download_url?: string;
   cover_url?: string;
+  proof_url?: string;
+  /** Earlier render that looks the same (marketplaces reject near-identical clips). */
+  similar_to?: { title?: string; file?: string; created?: number; score: number; same_batch?: boolean };
   error_message?: string;
   error?: string;
 }
