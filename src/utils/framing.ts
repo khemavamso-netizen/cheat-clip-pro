@@ -8,7 +8,9 @@ export interface FramingShot {
   ease?: boolean;
   /** Two people trading lines: left person on top, right person at the bottom (9:16 only). */
   split?: { top: { cx: number; cy: number }; bottom: { cx: number; cy: number } };
-  /** Same person across cameras (clothing colours), 0 = first seen. */
+  /** Stacked tiles for 2-3 people in one shot (left-to-right in the source = top-to-bottom). */
+  tiles?: { cx: number; cy: number }[];
+  /** Same person across cameras, 0 = first seen. */
   speaker?: number;
 }
 
@@ -58,4 +60,17 @@ export function framingCxAt(shots: FramingShot[], sec: number): number {
     }
   }
   return shot.cx;
+}
+
+/** Must match TILE_CROP_H / TILE_ASPECT in backend/video/shot_framing.py. */
+const TILE_CROP_H: Record<number, number> = { 2: 0.72, 3: 0.52 };
+const TILE_ASPECT: Record<number, number> = { 2: 9 / 8, 3: 27 / 16 };
+
+/** Source rectangle for tile i of a k-tile stack (same geometry as the ffmpeg graph). */
+export function tileSourceRect(vw: number, vh: number, face: { cx: number; cy: number }, k: number) {
+  const h = vh * (TILE_CROP_H[k] ?? 0.72);
+  const w = Math.min(vw, h * (TILE_ASPECT[k] ?? 9 / 8));
+  const x = Math.max(0, Math.min(vw - w, vw * face.cx - w / 2));
+  const y = Math.max(0, Math.min(vh - h, vh * face.cy - h * 0.38));
+  return { x, y, w, h };
 }

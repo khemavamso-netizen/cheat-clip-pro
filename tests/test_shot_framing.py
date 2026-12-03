@@ -131,5 +131,26 @@ class TestIdentities(unittest.TestCase):
         self.assertEqual(ids[0], 0)
 
 
+class TestStackedTiles(unittest.TestCase):
+    def test_three_tile_exprs_and_enable(self):
+        from backend.video.shot_framing import tile_crop_exprs, tiles_enable_expr
+        shots = [{"start": 0, "end": 4, "cx": 0.7},
+                 {"start": 4, "end": 9, "cx": 0.5, "tiles": [{"cx": 0.2, "cy": 0.3}, {"cx": 0.5, "cy": 0.32}, {"cx": 0.8, "cy": 0.31}]}]
+        self.assertEqual(tiles_enable_expr(shots, 3), "between(t,4.000,8.999)")
+        self.assertIsNone(tiles_enable_expr(shots, 2))
+        x, y = tile_crop_exprs(shots, 3, 2)
+        self.assertAlmostEqual(_eval_expr(x, 6.0), 0.8)
+        self.assertAlmostEqual(_eval_expr(y, 6.0), 0.31)
+
+    def test_filtergraph_builds_three_stack(self):
+        from backend.video.filtergraph import build_ffmpeg_filtergraph
+        shots = [{"start": 0, "end": 4, "cx": 0.7},
+                 {"start": 4, "end": 9, "cx": 0.5, "tiles": [{"cx": 0.2, "cy": 0.3}, {"cx": 0.5, "cy": 0.3}, {"cx": 0.8, "cy": 0.3}]}]
+        fc, _ = build_ffmpeg_filtergraph("9:16", "none", streamer_preset="three_speaker",
+                                         face_box={"cx": 0.5, "cy": 0.35, "found": True, "shots": shots})
+        self.assertIn("vstack=inputs=3", fc)
+        self.assertIn("scale=1080:640", fc)
+
+
 if __name__ == "__main__":
     unittest.main()

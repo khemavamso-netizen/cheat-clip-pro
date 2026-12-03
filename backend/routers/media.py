@@ -303,7 +303,8 @@ async def clip_face_box(payload: dict):
     facecam_position = str(payload.get("facecam_position") or "auto")
     streamer_preset = str(payload.get("streamer_preset") or "none")
     box = await asyncio.to_thread(detect_speaker_face_box, str(file_path), facecam_position, streamer_preset)
-    if streamer_preset == "none" and facecam_position == "auto" and box.get("found"):
+    stacked = {"two_speaker": 2, "three_speaker": 3}.get(streamer_preset, 0)
+    if stacked or (streamer_preset == "none" and facecam_position == "auto" and box.get("found")):
         # Multi-camera clips: speaker centre per shot so the crop follows every cut
         try:
             from backend.video.shot_framing import detect_shot_framing
@@ -311,7 +312,7 @@ async def clip_face_box(payload: dict):
             speakers: dict = {}
             shots = await asyncio.to_thread(detect_shot_framing, str(file_path), YUNET_MODEL_PATH,
                                             float(box.get("cx", 0.5)), float(box.get("cy", 0.35)),
-                                            payload.get("auto_split", True) is not False, speakers)
+                                            payload.get("auto_split", True) is not False, speakers, stacked)
             if shots:
                 box = {**box, "shots": shots, "speakers": _speakers_payload(speakers, payload.get("speaker_profiles"))}
         except Exception as exc:

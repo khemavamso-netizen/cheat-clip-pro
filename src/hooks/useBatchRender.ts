@@ -18,7 +18,8 @@ async function fetchClipFaceBox(sourceUrl: string, facecamPosition: string, stre
     });
     if (!res.ok) return null;
     const box = await res.json();
-    return box && box.found && typeof box.cx === 'number' ? box : null;
+    // stacked layouts may have no single 'found' face but still per-shot tiles
+    return box && typeof box.cx === 'number' && (box.found || (Array.isArray(box.shots) && box.shots.length)) ? box : null;
   } catch {
     return null;
   }

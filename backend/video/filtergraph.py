@@ -41,7 +41,15 @@ def build_ffmpeg_filtergraph(
     face_cy = float(face_box.get("cy", 0.78 if streamer_preset in FACECAM_PRESETS else 0.35)) if face_box else 0.35
 
     # 1. Base Layout & Scaling
-    if streamer_preset in MULTI_SPEAKER_PRESETS:
+    if streamer_preset == "gameplay_speakers" and face_box and face_box.get("gameplay"):
+        from backend.video.gameplay_layout import build_gameplay_graph
+        gp = face_box["gameplay"]
+        filters.append(build_gameplay_graph(gp["cams"], gp.get("rings") or [], bool(gp.get("top", True))))
+        current_v = "[layout_base]"
+
+    elif streamer_preset in MULTI_SPEAKER_PRESETS and not (
+            streamer_preset in ("two_speaker", "three_speaker") and face_box and face_box.get("shots")
+            and crop_x_percent is None):
         # Podcast / interview layouts: fixed column / quadrant geometry, always full-bleed 9:16
         filters.append(build_multi_speaker_graph(streamer_preset))
         current_v = "[layout_base]"
@@ -231,32 +239,38 @@ def build_ffmpeg_filtergraph(
         current_v = "[layout_base]"
 
     elif aspect_ratio == "9:16" and crop_x_percent is None and face_box and face_box.get("shots"):
-        # Full Bleed 9:16, re-centred on the speaker in every shot (crop x is evaluated per frame)
-        from backend.video.shot_framing import (SPLIT_CROP_H, piecewise_crop_ratio_expr, split_crop_exprs,
-                                                split_enable_expr)
-        cx_expr = piecewise_crop_ratio_expr(face_box["shots"], lambda cx: max(0.05, min(0.95, float(cx))))
+        # Full Bleed 9:16, re-centred on the speaker in every shot (crop x is evaluated per frame).
+        # Shots showing several people can be stacked tiles (auto split-screen, "2/3 speakers" layouts).
+        from backend.video.shot_framing import (TILE_ASPECT, TILE_CROP_H, piecewise_crop_ratio_expr,
+                                                tile_crop_exprs, tiles_enable_expr)
+        shots = face_box["shots"]
+        cx_expr = piecewise_crop_ratio_expr(shots, lambda cx: max(0.05, min(0.95, float(cx))))
         full_crop = f"crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos"
-        enable = split_enable_expr(face_box["shots"])
-        if enable:
-            # Two people trading lines: stacked halves (left person on top) shown only during split segments
-            halves = []
-            for part in ("top", "bottom"):
-                x_r, y_r = split_crop_exprs(face_box["shots"], part)
-                h = f"ih*{SPLIT_CROP_H}"
-                halves.append(
-                    f"crop={h}*9/8:{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':'max(0,min(ih-oh,ih*({y_r})-oh*0.38))',"
-                    f"scale=1080:960:flags=lanczos"
-                )
-            filters.append(
-                f"[v_pts]split=3[sv_full_raw][sv_top_raw][sv_bot_raw];"
-                f"[sv_full_raw]{full_crop}[sv_full];"
-                f"[sv_top_raw]{halves[0]}[sv_top];"
-                f"[sv_bot_raw]{halves[1]}[sv_bot];"
-                f"[sv_top][sv_bot]vstack=inputs=2,drawbox=x=0:y=957:w=1080:h=6:color=black@0.85:t=fill[sv_split];"
-                f"[sv_full][sv_split]overlay=0:0:enable='{enable}'[layout_base]"
-            )
-        else:
+        stacks = [(k, tiles_enable_expr(shots, k)) for k in (2, 3)]
+        stacks = [(k, en) for k, en in stacks if en]
+        if not stacks:
             filters.append(f"[v_pts]{full_crop}[layout_base]")
+        else:
+            n_split = 1 + sum(k for k, _ in stacks)
+            labels = ["sv_full_raw"] + [f"sv_{k}_{i}_raw" for k, _ in stacks for i in range(k)]
+            chain = [f"[v_pts]split={n_split}" + "".join(f"[{l}]" for l in labels), f"[sv_full_raw]{full_crop}[sv_l0]"]
+            cur = "sv_l0"
+            for k, enable in stacks:
+                tile_h = 1920 // k
+                h = f"ih*{TILE_CROP_H[k]}"
+                w = f"{h}*{TILE_ASPECT[k]:.5f}"
+                for i in range(k):
+                    x_r, y_r = tile_crop_exprs(shots, k, i)
+                    chain.append(
+                        f"[sv_{k}_{i}_raw]crop='min(iw,{w})':{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':"
+                        f"'max(0,min(ih-oh,ih*({y_r})-oh*0.38))',scale=1080:{tile_h}:flags=lanczos,setsar=1[sv_{k}_{i}]"
+                    )
+                seps = "".join(f",drawbox=x=0:y={tile_h * j - 3}:w=1080:h=6:color=black@0.85:t=fill" for j in range(1, k))
+                chain.append("".join(f"[sv_{k}_{i}]" for i in range(k)) + f"vstack=inputs={k}{seps}[sv_stack{k}]")
+                chain.append(f"[{cur}][sv_stack{k}]overlay=0:0:enable='{enable}'[sv_l{k}]")
+                cur = f"sv_l{k}"
+            chain[-1] = chain[-1].rsplit("[", 1)[0] + "[layout_base]"
+            filters.append(";".join(chain))
         current_v = "[layout_base]"
 
     elif aspect_ratio == "9:16":

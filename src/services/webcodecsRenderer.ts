@@ -1,6 +1,6 @@
-import { framingCxAt, framingShotAt, speakerHighlightAt, splitSourceRect, type FramingShot } from '../utils/framing';
+import { framingCxAt, framingShotAt, speakerHighlightAt, splitSourceRect, tileSourceRect, type FramingShot } from '../utils/framing';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import { CAPTION_STYLE_CONFIG, applyLetterCase, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from './captionUtils';
+import { CAPTION_LEAD_SEC, CAPTION_STYLE_CONFIG, applyLetterCase, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from './captionUtils';
 import type { CaptionChunk } from './captionUtils';
 import type { CaptionStyle, SafeZoneOption, StreamerPreset, SubtitlePositionMode } from '../types';
 import { detectFaceClientSide } from '../utils/clientFaceDetector';
@@ -1195,7 +1195,25 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         const sy = Math.max(0, Math.min(vh - ch, cy - ch / 2));
         ctx.drawImage(video, sx, sy, cw, ch, dx, dy, dw, dh);
       };
-      if (streamerPreset === 'two_speaker') {
+      const stackShot = (streamerPreset === 'two_speaker' || streamerPreset === 'three_speaker') && shotList.length
+        ? framingShotAt(shotList, currentSec) : null;
+      if (stackShot) {
+        // Face-aware: one tile per person in this shot, or a full 9:16 crop on the single person
+        const tiles = stackShot.tiles || [];
+        if (tiles.length >= 2) {
+          const th = 1920 / tiles.length;
+          tiles.forEach((f, i) => {
+            const r = tileSourceRect(vw, vh, f, tiles.length);
+            ctx.drawImage(video, r.x, r.y, r.w, r.h, 0, i * th, 1080, th);
+          });
+          ctx.fillStyle = 'rgba(0,0,0,0.85)';
+          for (let j = 1; j < tiles.length; j++) ctx.fillRect(0, j * th - 3, 1080, 6);
+        } else {
+          const cropW = Math.min(vw, vh * 9 / 16);
+          const cropX = Math.max(0, Math.min(vw - cropW, vw * cxAt(currentSec) - cropW / 2));
+          ctx.drawImage(video, cropX, 0, cropW, vh, 0, 0, 1080, 1920);
+        }
+      } else if (streamerPreset === 'two_speaker') {
         const cw = Math.min(vw / 2, vh * 9 / 8);
         const ch = cw * 8 / 9;
         const cy = vh * 0.42;
@@ -1400,7 +1418,7 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
     }
 
     const elapsedSec = currentSec - startTime;
-    const captionTimestamp = (clipTimeOffset > 0 ? (clipTimeOffset + elapsedSec) : currentSec) - subtitleOffsetSeconds;
+    const captionTimestamp = (clipTimeOffset > 0 ? (clipTimeOffset + elapsedSec) : currentSec) - subtitleOffsetSeconds + CAPTION_LEAD_SEC;
 
     // Draw Title Overlay
     drawTitleOnCanvas(

@@ -626,6 +626,7 @@ async def render_single_batch_clip(
             auto_split=bool(getattr(settings, "auto_split", True)),
             speaker_colors=bool(getattr(settings, "speaker_colors", True)),
             speaker_badges=bool(getattr(settings, "speaker_badges", False)),
+            gameplay_cams_top=bool(getattr(settings, "gameplay_cams_top", True)),
             speaker_badge_side=str(getattr(settings, "speaker_badge_side", "left") or "left"),
             speaker_badge_y=float(getattr(settings, "speaker_badge_y", 15.5) or 15.5),
             speaker_profiles=getattr(settings, "speaker_profiles", None) or None,

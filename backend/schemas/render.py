@@ -67,6 +67,7 @@ class RenderSettingsModel(BaseModel):
     punch_zoom: bool = False           # alternating punch-in zoom at cuts / emphasis words
     zoom_strength: float = 1.12        # 1.02 - 1.40
     audio_cleanup: str = "off"         # off | light | strong
+    gameplay_cams_top: bool = True     # gameplay_speakers layout: webcams on the top half (False = bottom)
     speaker_badge_side: str = "left"     # "left" | "right"
     speaker_badge_y: float = 15.5       # top of the badge, % of the canvas height
     speaker_badges: bool = False       # optional round face photo + name of whoever is on screen

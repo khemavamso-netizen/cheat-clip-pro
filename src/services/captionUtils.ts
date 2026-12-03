@@ -12,6 +12,9 @@ export interface CaptionChunk {
   end: number;
 }
 
+/** Captions appear this much before the word is heard (perceived sync); same value as CAPTION_LEAD_SEC on the server. */
+export const CAPTION_LEAD_SEC = 0.12;
+
 export const CAPTION_STYLE_CONFIG: Record<CaptionStyle, { highlight: string; sample: [string, string] }> = {
   viral_pop: { highlight: '#FFE600', sample: ['VIRAL', 'POP'] },
   beast_punch: { highlight: '#00FF66', sample: ['UNREAL', 'HACK'] },

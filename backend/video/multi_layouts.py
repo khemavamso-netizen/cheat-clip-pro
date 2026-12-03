@@ -22,7 +22,8 @@ from typing import Any, Dict, Optional
 
 MULTI_SPEAKER_PRESETS = ("two_speaker", "three_speaker", "four_speaker")
 SCREEN_BUBBLE_PRESET = "screen_bubble"
-NEW_LAYOUT_PRESETS = MULTI_SPEAKER_PRESETS + (SCREEN_BUBBLE_PRESET,)
+GAMEPLAY_PRESET = "gameplay_speakers"   # 1-4 webcams (Discord / stream) on one half, gameplay on the other
+NEW_LAYOUT_PRESETS = MULTI_SPEAKER_PRESETS + (SCREEN_BUBBLE_PRESET, GAMEPLAY_PRESET)
 
 # Presets whose facecam defaults to the bottom-right corner (same behaviour as split_top_cam / pip_corner)
 FACECAM_PRESETS = ("split_top_cam", "pip_corner", SCREEN_BUBBLE_PRESET)
@@ -34,6 +35,7 @@ LAYOUT_DEFAULT_POSITIONS = {
     "three_speaker": {"title_y": 4.5, "subtitle_y": 18.0},
     "four_speaker": {"title_y": 4.5, "subtitle_y": 18.0},
     "screen_bubble": {"title_y": 7.0, "subtitle_y": 14.0},
+    "gameplay_speakers": {"title_y": 4.5, "subtitle_y": 46.0},   # captions sit on the divider
 }
 
 BG_BLUR = (

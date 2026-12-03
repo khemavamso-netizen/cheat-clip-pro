@@ -294,8 +294,19 @@ def wants_split(speakers: Sequence[Optional[int]], n_people: int, duration: floa
     return switches >= 2
 
 
+def _tiles_entry(a: float, b: float, centres: Sequence[Tuple[float, float]]) -> Dict[str, Any]:
+    """Shot shown as stacked tiles, one per person (left-to-right in the source = top-to-bottom)."""
+    centres = sorted(centres)
+    tiles = [{"cx": round(x, 3), "cy": round(y, 3)} for x, y in centres]
+    entry = {"start": a, "end": b, "cx": sum(x for x, _ in centres) / len(centres),
+             "cy": sum(y for _, y in centres) / len(centres), "found": True, "tiles": tiles}
+    if len(tiles) == 2:
+        entry["split"] = {"top": tiles[0], "bottom": tiles[1]}
+    return entry
+
+
 def _analyse_shot(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Optional[float]]]],
-                  a: float, b: float, allow_split: bool = False) -> List[Dict[str, Any]]:
+                  a: float, b: float, allow_split: bool = False, force_tiles: int = 0) -> List[Dict[str, Any]]:
     """Sub-shots of [a, b) following the active speaker; one entry when there is a single person."""
     tracks: List[Dict[str, Any]] = []
     per_frame: List[Tuple[float, List[int], List[Optional[float]]]] = []
@@ -354,15 +365,15 @@ def _analyse_shot(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Opti
     window_scores = [{k: s[k] / c[k] for k in s} for s, c in zip(sums, counts)]
     hold = max(2, int(round(MIN_HOLD_SEC / WINDOW_SEC)))
     speakers = choose_speakers(window_scores, min_hold_windows=hold)
+    if force_tiles >= 2:
+        # "2/3 speakers stacked" layouts: every person in the shot gets a tile, whoever is talking
+        chosen = sorted(people, key=lambda i: -tracks[i]["n"])[:force_tiles]
+        return [_tiles_entry(a, b, [centre(i) for i in chosen])]
     if allow_split:
         # raw (2 s hold) decisions tell back-and-forth apart from one long answer
         quick = choose_speakers(window_scores, min_hold_windows=4)
         if wants_split(quick if any(x is not None for x in quick) else [], len(people), b - a):
-            left, right = sorted(people[:2], key=lambda i: centre(i)[0])
-            (lx, ly), (rx, ry) = centre(left), centre(right)
-            return [{"start": a, "end": b, "cx": (lx + rx) / 2, "cy": (ly + ry) / 2, "found": True,
-                     "split": {"top": {"cx": round(lx, 3), "cy": round(ly, 3)},
-                               "bottom": {"cx": round(rx, 3), "cy": round(ry, 3)}}}]
+            return [_tiles_entry(a, b, [centre(i) for i in people[:2]])]
     if all(s is None for s in speakers):
         # nobody clearly talking: the most present person
         main = max(people, key=lambda i: tracks[i]["n"])
@@ -389,7 +400,8 @@ def _analyse_shot(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Opti
 
 def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 0.5,
                         fallback_cy: float = 0.35, allow_split: bool = False,
-                        speakers_out: Optional[Dict[int, Dict[str, Any]]] = None) -> List[Shot]:
+                        speakers_out: Optional[Dict[int, Dict[str, Any]]] = None,
+                        force_tiles: int = 0) -> List[Shot]:
     """
     Framing timeline for ``video_path`` (clip-local seconds): one entry per camera shot, split further when
     a shot shows several people and the talking one changes (mouth-motion active speaker detection).
@@ -431,7 +443,7 @@ def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 
 
     result: List[Dict[str, Any]] = []
     for (a, b), samples in zip(shots, per_shot):
-        result.extend(_analyse_shot(samples, a, b, allow_split))
+        result.extend(_analyse_shot(samples, a, b, allow_split, force_tiles))
 
     _fill_missing(result, fallback_cx, fallback_cy)
     speaker_ids = cluster_identities([s.get("emb") for s in result], [s.get("sig") for s in result],
@@ -443,8 +455,9 @@ def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 
     out = snap_positions([{"start": s["start"], "end": s["end"], "cx": round(s["cx"], 3), "cy": round(s["cy"], 3),
                            **({"ease": True} if s.get("ease") else {}),
                            **({"split": s["split"]} if s.get("split") else {}),
+                           **({"tiles": s["tiles"]} if s.get("tiles") else {}),
                            **({"speaker": s["speaker"]} if s.get("speaker") is not None else {})} for s in result])
-    if len(out) < 2:
+    if len(out) < 2 and not any(s.get("tiles") for s in out):
         return []
     return out[:MAX_SHOTS * 3]
 
@@ -457,7 +470,8 @@ def snap_positions(shots: Sequence[Shot], tol: float = 0.05) -> List[Shot]:
     """
     if not shots:
         return []
-    order = sorted((i for i in range(len(shots)) if not shots[i].get("split")), key=lambda i: shots[i]["cx"])
+    order = sorted((i for i in range(len(shots)) if not shots[i].get("split") and not shots[i].get("tiles")),
+                   key=lambda i: shots[i]["cx"])
     groups: List[List[int]] = []
     for i in order:
         if groups and shots[i]["cx"] - shots[groups[-1][0]]["cx"] <= tol:
@@ -480,6 +494,7 @@ def snap_positions(shots: Sequence[Shot], tol: float = 0.05) -> List[Shot]:
     merged: List[Shot] = []
     for sh in snapped:
         if (merged and merged[-1]["cx"] == sh["cx"] and merged[-1].get("split") == sh.get("split")
+                and merged[-1].get("tiles") == sh.get("tiles")
                 and merged[-1].get("speaker") == sh.get("speaker")
                 and abs(merged[-1]["end"] - sh["start"]) < 1e-3):
             merged[-1]["end"] = sh["end"]
@@ -518,6 +533,7 @@ def remap_shots(shots: Sequence[Shot], keep_segments: Optional[Sequence[Tuple[fl
     merged: List[Shot] = []
     for sh in out:
         if (merged and abs(merged[-1]["cx"] - sh["cx"]) < 1e-6 and merged[-1].get("split") == sh.get("split")
+                and merged[-1].get("tiles") == sh.get("tiles")
                 and merged[-1].get("speaker") == sh.get("speaker")
                 and abs(merged[-1]["end"] - sh["start"]) < 1e-3):
             merged[-1] = {**merged[-1], "end": sh["end"]}
@@ -843,3 +859,30 @@ def cluster_identities(embs: Sequence[Any], sigs: Sequence[Any], weights: Sequen
             remap[k] = len(remap)
         ids.append(remap[k] if k is not None else None)
     return ids
+
+
+TILE_CROP_H = {2: 0.72, 3: 0.52}   # source window height per tile (fraction of ih) for 2 / 3 stacked people
+TILE_ASPECT = {2: 9 / 8, 3: 27 / 16}  # tile w/h on the 1080x1920 canvas (1080x960, 1080x640)
+
+
+def tile_crop_exprs(shots: Sequence[Shot], k: int, i: int) -> Tuple[Optional[str], Optional[str]]:
+    """Per-frame (cx, cy) ratio expressions of tile ``i`` for shots stacked as ``k`` tiles."""
+    def pick(key: str):
+        out, last = [], None
+        for sh in shots:
+            tiles = sh.get("tiles") or []
+            v = tiles[i][key] if len(tiles) == k and i < len(tiles) else last
+            last = v if v is not None else last
+            out.append({"start": sh["start"], "end": sh["end"], "cx": v})
+        first = next((o["cx"] for o in out if o["cx"] is not None), 0.5)
+        for o in out:
+            if o["cx"] is None:
+                o["cx"] = first
+        return out
+    return (piecewise_crop_ratio_expr(pick("cx"), lambda v: float(v)),
+            piecewise_crop_ratio_expr(pick("cy"), lambda v: float(v)))
+
+
+def tiles_enable_expr(shots: Sequence[Shot], k: int) -> Optional[str]:
+    parts = [f"between(t,{sh['start']:.3f},{sh['end'] - 0.001:.3f})" for sh in shots if len(sh.get("tiles") or []) == k]
+    return "+".join(parts) if parts else None

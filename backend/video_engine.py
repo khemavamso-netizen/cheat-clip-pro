@@ -2715,6 +2715,9 @@ def escape_ass_text(text: str) -> str:
     return str(text).replace("{", "｛").replace("}", "｝").replace("\\", "＼")
 
 
+# Captions appear this much before the word is heard (perceived sync; matches the browser renderer and preview).
+CAPTION_LEAD_SEC = 0.12
+
 # Gap between caption words. Bold display fonts have a narrow space, the thick outline eats into it and the
 # active word pops to 116%, so a plain " " made words touch. The space glyph is stretched instead.
 ASS_WORD_SEP = r"{\fscx210}\h{\fscx100}"
@@ -3094,7 +3097,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if not raw_text:
                 continue
             w_text = escape_ass_text(apply_text_case(raw_text, text_case))
-            sub_off = float(subtitle_offset_seconds or 0.0)
+            # Captions lead the voice slightly: text shown exactly on the word onset reads as late
+            sub_off = float(subtitle_offset_seconds or 0.0) - CAPTION_LEAD_SEC
             st = max(0.0, float(w.get("start", 0.0)) + sub_off)
             et = max(st + 0.15, float(w.get("end", st + 0.25)) + sub_off)
             valid_words.append({"word_text": w_text, "start": st, "end": et, "raw": w})
@@ -3999,6 +4003,7 @@ def render_clip_to_mp4(
     audio_cleanup: str = "off",
     auto_split: bool = True,
     speaker_colors: bool = True,
+    gameplay_cams_top: bool = True,
     speaker_badges: bool = False,
     speaker_badge_side: str = "left",
     speaker_badge_y: float = 15.5,
@@ -4057,16 +4062,34 @@ def render_clip_to_mp4(
         if cut_audio_label:
             audio_source_label = cut_audio_label
 
+    # Gameplay + speakers (Discord / stream webcams): find the webcams and who talks when
+    if streamer_preset == "gameplay_speakers":
+        try:
+            from backend.video.gameplay_layout import detect_cams, remap_windows
+            gp = detect_cams(video_path, YUNET_MODEL_PATH)
+            if gp["cams"]:
+                rings = [remap_windows(w, keep_segments) for w in gp["rings"]]
+                face_box = {**face_box, "gameplay": {"cams": gp["cams"], "rings": rings, "top": gameplay_cams_top}}
+                logger.info(f"Gameplay layout: {len(gp['cams'])} webcam(s) at " +
+                            ", ".join(f"({c['cx']:.2f},{c['cy']:.2f})" for c in gp["cams"]))
+            else:
+                logger.info("Gameplay layout: no webcam found, using top facecam + gameplay split")
+                streamer_preset = "split_top_cam"
+        except Exception as gp_err:
+            logger.warning(f"Gameplay layout detection failed ({gp_err}); using split_top_cam")
+            streamer_preset = "split_top_cam"
+
     detected_speakers: Dict[int, Dict[str, Any]] = {}
     badge_specs: List[Tuple[str, str]] = []   # (png path, enable expression)
     # Per-shot framing: multi-camera edits (podcasts) re-centre the speaker after every cut.
-    if (enable_face_tracking and crop_x_percent is None and streamer_preset == "none"
-            and normalize_aspect_ratio_for_shots(aspect_ratio)):
+    stacked_tiles = {"two_speaker": 2, "three_speaker": 3}.get(streamer_preset or "none", 0)
+    if (crop_x_percent is None and (stacked_tiles or (enable_face_tracking and streamer_preset == "none"))
+            and (stacked_tiles or normalize_aspect_ratio_for_shots(aspect_ratio))):
         try:
             from backend.video.shot_framing import detect_shot_framing, remap_shots
             shots = detect_shot_framing(video_path, YUNET_MODEL_PATH, fallback_cx=float(face_box.get("cx", 0.5)),
                                         fallback_cy=float(face_box.get("cy", 0.35)), allow_split=auto_split,
-                                        speakers_out=detected_speakers)
+                                        speakers_out=detected_speakers, force_tiles=stacked_tiles)
             if shots:
                 face_box = {**face_box, "shots": remap_shots(shots, keep_segments)}
                 if effect_sfx and moments_plan is not None:

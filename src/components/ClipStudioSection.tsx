@@ -53,7 +53,7 @@ import type {
   FontItem,
   TranscriptLine,
 } from '../types';
-import { getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from '../services/captionUtils';
+import { CAPTION_LEAD_SEC, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from '../services/captionUtils';
 
 interface CaptionWord {
   text: string;
@@ -985,7 +985,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     if (!captionChunks.length) return null;
 
     // Apply user-adjustable sync offset: positive means captions appear later; negative means earlier
-    const playhead = currentTime - subtitleOffsetSeconds;
+    const playhead = currentTime - subtitleOffsetSeconds + CAPTION_LEAD_SEC;
 
     const activeChunk = captionChunks.find(c => playhead >= (c.start - 0.06) && playhead <= (c.end + 0.25));
     if (activeChunk) {
