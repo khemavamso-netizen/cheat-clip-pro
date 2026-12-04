@@ -188,12 +188,16 @@ export interface RenderSettings {
   hookVideoMaxSec?: number;
   outroVideoProject?: string;
   outroVideoFile?: string;
+  narrativeSeconds?: number;
+  brandAccount?: string;
   hookIntroSeconds?: number;
   coldOpen?: boolean;
   coldOpenSeconds?: number;
   /** Tidy clip edges (first/last complete word, no shot flash); server renderer, default on. */
   smartTrim?: boolean;
   autoSplit?: boolean;
+  /** 9:16: tiles by head count per camera shot (1 -> crop, 2/3 -> stacked, 4 -> 2x2 grid). */
+  smartSplit?: boolean;
   speakerColors?: boolean;
   speakerBadges?: boolean;
   speakerBadgeSide?: 'left' | 'right';

@@ -1,4 +1,4 @@
-import { framingCxAt, framingShotAt, speakerHighlightAt, splitSourceRect, tileSourceRect, type FramingShot } from '../utils/framing';
+import { drawShotFrame, framingCxAt, framingShotAt, gridStack, speakerHighlightAt, type FramingShot } from '../utils/framing';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { CAPTION_LEAD_SEC, CAPTION_STYLE_CONFIG, applyLetterCase, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from './captionUtils';
 import type { CaptionChunk } from './captionUtils';
@@ -908,6 +908,7 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
   fcx = Math.max(0.08, Math.min(0.92, fcx));
   fcy = Math.max(0.08, Math.min(0.92, fcy));
   const shotList = cropXPercent === undefined && Array.isArray(effectiveFaceBox?.shots) ? effectiveFaceBox!.shots! : [];
+  const shotGrid = gridStack(shotList);
   const cxAt = (sec: number): number => {
     if (!shotList.length) return fcx;
     return Math.max(0.08, Math.min(0.92, framingCxAt(shotList, sec)));
@@ -1199,28 +1200,7 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         ? framingShotAt(shotList, currentSec) : null;
       if (stackShot) {
         // Face-aware: one tile per person in this shot, or a full 9:16 crop on the single person
-        const tiles = stackShot.tiles || [];
-        if (tiles.length === 4) {
-          tiles.forEach((f, i) => {
-            const r = tileSourceRect(vw, vh, f, 4);
-            ctx.drawImage(video, r.x, r.y, r.w, r.h, (i % 2) * 540, Math.floor(i / 2) * 960, 540, 960);
-          });
-          ctx.fillStyle = 'rgba(0,0,0,0.85)';
-          ctx.fillRect(537, 0, 6, 1920);
-          ctx.fillRect(0, 957, 1080, 6);
-        } else if (tiles.length >= 2) {
-          const th = 1920 / tiles.length;
-          tiles.forEach((f, i) => {
-            const r = tileSourceRect(vw, vh, f, tiles.length);
-            ctx.drawImage(video, r.x, r.y, r.w, r.h, 0, i * th, 1080, th);
-          });
-          ctx.fillStyle = 'rgba(0,0,0,0.85)';
-          for (let j = 1; j < tiles.length; j++) ctx.fillRect(0, j * th - 3, 1080, 6);
-        } else {
-          const cropW = Math.min(vw, vh * 9 / 16);
-          const cropX = Math.max(0, Math.min(vw - cropW, vw * cxAt(currentSec) - cropW / 2));
-          ctx.drawImage(video, cropX, 0, cropW, vh, 0, 0, 1080, 1920);
-        }
+        drawShotFrame(ctx, video, stackShot, cxAt(currentSec), shotGrid);
       } else if (streamerPreset === 'two_speaker') {
         const cw = Math.min(vw / 2, vh * 9 / 8);
         const ch = cw * 8 / 9;
@@ -1326,15 +1306,9 @@ export async function renderClipWebCodecs(options: WebCodecsRenderOptions): Prom
         const fgX = (targetWidth - fgW) / 2;
         const fgY = (targetHeight - fgH) / 2;
         ctx.drawImage(video, fgX, fgY, fgW, fgH);
-      } else if (aspectRatio === '9:16' && framingShotAt(shotList, currentSec)?.split) {
-        // Two people trading lines: left person on top, right person at the bottom (mirrors the ffmpeg graph)
-        const sp = framingShotAt(shotList, currentSec)!.split!;
-        const top = splitSourceRect(video.videoWidth, video.videoHeight, sp.top);
-        const bot = splitSourceRect(video.videoWidth, video.videoHeight, sp.bottom);
-        ctx.drawImage(video, top.x, top.y, top.w, top.h, 0, 0, 1080, 960);
-        ctx.drawImage(video, bot.x, bot.y, bot.w, bot.h, 0, 960, 1080, 960);
-        ctx.fillStyle = 'rgba(0,0,0,0.85)';
-        ctx.fillRect(0, 957, 1080, 6);
+      } else if (aspectRatio === '9:16' && shotList.length) {
+        // Per-shot framing (auto split / smart framing): same drawing as the Studio preview and the ffmpeg graph
+        drawShotFrame(ctx, video, framingShotAt(shotList, currentSec), cxAt(currentSec), shotGrid);
       } else if (aspectRatio === '9:16') {
         const cropW = Math.min(video.videoWidth, video.videoHeight * (9 / 16));
         const cropH = video.videoHeight;

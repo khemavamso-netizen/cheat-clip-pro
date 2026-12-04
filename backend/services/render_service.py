@@ -376,14 +376,52 @@ async def render_single_batch_clip(
                 logger.info(f"Clip {idx}: {len(cut_ranges)} text cut(s)")
 
         cold_open_applied = False
+        early_moments = None   # the AI's moments answer, asked here for the cold open and reused for the effects
         if want_cold_open:
-            from backend.video.hook_intro import plan_cold_open
+            from backend.video.hook_intro import (MIN_COLD_OPEN_OFFSET, peak_window, pick_reaction_hook,
+                                                  plan_cold_open)
             hook_abs = clip.get("hook_time")
             hook_local = (float(hook_abs) - start_t) if hook_abs is not None else None
+            cold_seconds = float(getattr(settings, "cold_open_seconds", 2.5) or 2.5)
+            cold_end = None
+            bursts = []
+            try:
+                from backend.video.reactions import loud_bursts, read_audio
+                samples = await asyncio.to_thread(read_audio, raw_path, duration_sec, 30.0)
+                bursts = loud_bursts(samples) if samples is not None else []
+            except Exception as react_err:
+                logger.warning(f"Reaction audio unavailable: {react_err}")
+
+            def usable(t: float, until: float) -> bool:
+                inside = not keep_segments or any(a <= t and until <= b for a, b in keep_segments)
+                return t >= MIN_COLD_OPEN_OFFSET and t <= duration_sec - 1.0 and inside
+
+            # 1. the clip's peak line from the AI (the joke before the laugh, the reveal, the best insight)
+            if words:
+                early_moments = clip.get("ai_moments") if isinstance(clip.get("ai_moments"), dict) else None
+                engine = getattr(settings, "ai_engine", None) or None
+                if engine and not early_moments:
+                    try:
+                        from backend.video.moments import _extract_json, ask_engine, build_prompt
+                        clip_status["step_detail"] = "AI mencari momen utama untuk cold open..."
+                        raw = await ask_engine(engine, build_prompt(words, display_title or "", target_lang or "id"))
+                        early_moments = _extract_json(raw or "")
+                    except Exception as peak_err:
+                        logger.warning(f"Peak line for cold open unavailable: {peak_err}")
+                phrase = ((early_moments or {}).get("punchline") or {}).get("phrase") or ""
+                win = peak_window(words, phrase, bursts, cold_seconds) if phrase else None
+                if win and usable(win[0], win[1]):
+                    hook_local, cold_end = win[0] + 0.15, win[1]
+                    logger.info(f"Clip {idx}: cold open on the peak line {win[0]:.1f}-{win[1]:.1f}s ({phrase!r})")
+            # 2. the AI hook line, when it is not already the opening; 3. the biggest reaction (laugh, shout)
+            if cold_end is None and (hook_local is None or hook_local < MIN_COLD_OPEN_OFFSET):
+                reaction = pick_reaction_hook(words, bursts, duration_sec, cold_seconds, keep_segments)
+                if reaction is not None:
+                    hook_local = reaction
+                    logger.info(f"Clip {idx}: cold open on the biggest reaction at {reaction:.1f}s")
             plan = plan_cold_open(
-                words, duration_sec, hook_local,
-                float(getattr(settings, "cold_open_seconds", 2.5) or 2.5),
-                keep_segments, drop_fillers=bool(getattr(settings, "remove_fillers", False)),
+                words, duration_sec, hook_local, cold_seconds,
+                keep_segments, drop_fillers=bool(getattr(settings, "remove_fillers", False)), end_local=cold_end,
             )
             if plan:
                 keep_segments, words, duration_sec = plan
@@ -404,6 +442,8 @@ async def render_single_batch_clip(
                                                plan_moments, sfx_events)
             clip_status["step_detail"] = "AI memilih momen (kata kunci, punchline, B-roll)..."
             data = clip.get("ai_moments") if isinstance(clip.get("ai_moments"), dict) else None  # chosen in the preview
+            if not data and early_moments and not (want_broll and str(getattr(settings, "broll_source", "library") or "library").lower() == "library"):
+                data = early_moments  # already asked for the cold open (same prompt; library B-roll needs its tag list)
             engine = getattr(settings, "ai_engine", None) or None
             broll_mode = str(getattr(settings, "broll_source", "library") or "library").lower()
             lib_tags = None
@@ -560,6 +600,15 @@ async def render_single_batch_clip(
             hook_style, hook_secs = "title", 1.2
         # Hook video from the project's library: chosen now, so the text hook card can go on top of it (and
         # the clip itself stays clean). No video in the project -> the text hook goes into the clip as usual.
+        # SECUIL brand: the opening card is the brand's label hook (short uppercase headline, max 3 lines)
+        secuil_acc = None
+        if getattr(settings, "brand_account", None):
+            from backend.services.brands import get_account as _brand_get
+            _acc = _brand_get(settings.brand_account)
+            if _acc and _acc.get("brand") == "secuil":
+                secuil_acc = _acc
+        label_card = None
+
         hook_video_file = None
         hook_len = float(getattr(settings, "hook_video_max_sec", 4.0) or 4.0)
         hook_pct = getattr(settings, "hook_max_pct", None)
@@ -580,7 +629,7 @@ async def render_single_batch_clip(
             if not hook_video_file:
                 logger.info(f"Clip {idx}: no hook video in project, using the text hook")
         card_ass = None
-        if hook_video_file and hook_style not in ("off", "narrative") and (hook_text or hook_style == "headline"):
+        if hook_video_file and not secuil_acc and hook_style not in ("off", "narrative") and (hook_text or hook_style == "headline"):
             card_ass = str(TEMP_DIR / f"{batch_id}_clip_{idx}_hookcard.ass")
             await asyncio.to_thread(
                 generate_ass_file,
@@ -589,7 +638,42 @@ async def render_single_batch_clip(
                 title_text=None, duration_seconds=hook_len, skip_title=True,
             )
 
-        if hook_style == "narrative":
+        if secuil_acc and hook_style != "off":
+            from backend.services.brands import ass_family
+            from backend.video.engagement_text import (append_to_ass, label_hook_events, parse_short_hook,
+                                                       short_hook_prompt)
+            base_title = display_title or str(clip.get("title_suggestion") or clip.get("title") or "")
+            short = str(clip.get("hook_short") or "").strip() or None
+            if not short and getattr(settings, "ai_engine", None):
+                from backend.video.moments import ask_engine
+                spoken = " ".join(str(w.get("word", "")).strip() for w in (words or []))
+                short = parse_short_hook(await ask_engine(settings.ai_engine, short_hook_prompt(
+                    base_title, str(clip.get("narrative") or ""), spoken, target_lang or "id",
+                    list(getattr(settings, "banned_phrases", None) or [])), timeout=45) or "")
+            card_secs = float(getattr(settings, "narrative_seconds", 0) or 0) or 3.5
+            card_secs = min(card_secs, max(1.0, duration_sec - 1.0))
+            events = []
+            for candidate in (short, hook_text if hook_style != "narrative" else None, base_title):
+                if candidate:
+                    events = label_hook_events(candidate, card_secs, ass_family("Anton"),
+                                               secuil_acc.get("foreground", "#111111"), secuil_acc.get("background", "#FF0080"))
+                    if events:
+                        break
+            if events:
+                if not ass_path:
+                    ass_path = str(TEMP_DIR / f"{batch_id}_clip_{idx}.ass")
+                    await asyncio.to_thread(
+                        generate_ass_file,
+                        words=[], style_preset="none", font_name=settings.caption_font or "Outfit",
+                        output_ass_path=ass_path, target_aspect_ratio=settings.aspect_ratio,
+                        title_text=None, duration_seconds=duration_sec, skip_title=True,
+                    )
+                await asyncio.to_thread(append_to_ass, ass_path, events)
+                label_card = {"style": "SecHook", "until": card_secs}
+                clip_status["hook_label"] = " ".join(e.rsplit("}", 1)[-1] for e in events if e.startswith("Dialogue:"))
+        if label_card is not None:
+            pass
+        elif hook_style == "narrative":
             # one third-person sentence ("Cowok ini jelasin kenapa ...") on a white block, for the whole clip
             from backend.video.engagement_text import (append_to_ass, fallback_narrative, narrative_events,
                                                        narrative_prompt, parse_narrative)
@@ -611,7 +695,12 @@ async def render_single_batch_clip(
                         title_text=None, duration_seconds=duration_sec, skip_title=True,
                     )
                 handle = str(getattr(settings, "handle_text", "") or "").strip() or None
-                await asyncio.to_thread(append_to_ass, ass_path, narrative_events(sentence, duration_sec, "Helvetica Neue", handle))
+                # the sentence makes room for the closing CTA (same area of the screen)
+                narr_end = duration_sec - (float(getattr(settings, "cta_seconds", 3.0) or 3.0) if (getattr(settings, "cta_text", None) or "").strip() else 0.0)
+                narr_secs = float(getattr(settings, "narrative_seconds", 0) or 0)
+                if narr_secs > 0:
+                    narr_end = min(narr_end, narr_secs)       # only the opening seconds (frees the frame for split layouts)
+                await asyncio.to_thread(append_to_ass, ass_path, narrative_events(sentence, max(1.0, narr_end), "Helvetica Neue", handle))
                 clip_status["narrative"] = sentence
         elif hook_style == "headline":
             # news-style headline card: kicker + highlighted key phrase + one line of context
@@ -741,6 +830,41 @@ async def render_single_batch_clip(
 
         variant = re.sub(r"[^A-Za-z0-9]", "", str(clip.get("variant") or ""))[:4]
         out_filename = f"clip_{idx+1}{('_' + variant) if variant else ''}_{batch_id}.mp4"
+        # Brand preset (account look): restyle captions / cards and add the account wordmark
+        brand_acc = None
+        if getattr(settings, "brand_account", None):
+            from backend.services.brands import apply_brand_to_ass, get_account, watermark_overlay
+            brand_acc = get_account(settings.brand_account)
+            if not brand_acc:
+                logger.warning(f"Clip {idx}: unknown brand account {settings.brand_account}, rendering without brand")
+            else:
+                if ass_path and os.path.exists(ass_path):
+                    sub_y = int((brand_acc.get("style") or {}).get("subtitle_anchor_y", 1250)) if settings.aspect_ratio == "9:16" else None
+                    for w in await asyncio.to_thread(apply_brand_to_ass, ass_path, brand_acc, sub_y):
+                        logger.warning(f"Clip {idx}: brand {brand_acc['id']}: {w}")
+                (TEMP_DIR / "fx").mkdir(parents=True, exist_ok=True)
+                wm = await asyncio.to_thread(watermark_overlay, brand_acc, str(TEMP_DIR / "fx" / f"brand_{batch_id}_{idx}.png"), duration_sec)
+                if wm:
+                    if moments_plan is None:
+                        moments_plan = {"keywords": [], "punch": [], "broll": [], "overlays": [], "sfx": []}
+                    moments_plan.setdefault("overlays", []).append(wm)
+                clip_status["brand"] = brand_acc["id"]
+
+        # where faces are while the label hook is on screen (the hook video's faces too): it is placed around them
+        card_faces = None
+        if label_card:
+            extra = []
+            if hook_video_file:
+                try:
+                    from backend.services.brands import hook_face_bands
+                    from backend.services.hook_library import read_meta
+                    from backend.video_engine import YUNET_MODEL_PATH
+                    extra = await asyncio.to_thread(hook_face_bands, str(hook_video_file), str(YUNET_MODEL_PATH),
+                                                    read_meta(hook_video_file).get("fit", "cover"))
+                except Exception as hb_err:
+                    logger.warning(f"Hook face check skipped: {hb_err}")
+            card_faces = {**label_card, "extra_bands": extra}
+
         out_path = str(EXPORTS_DIR / out_filename)
 
         def _on_single_clip_progress(frac: float):
@@ -789,12 +913,15 @@ async def render_single_batch_clip(
             zoom_windows=zoom_windows,
             zoom_strength=float(getattr(settings, "zoom_strength", 1.12) or 1.12),
             auto_split=bool(getattr(settings, "auto_split", True)),
+            smart_split=bool(getattr(settings, "smart_split", False)),
             speaker_colors=bool(getattr(settings, "speaker_colors", True)),
             speaker_badges=bool(getattr(settings, "speaker_badges", False)),
             gameplay_cams_top=bool(getattr(settings, "gameplay_cams_top", True)),
             speaker_badge_side=str(getattr(settings, "speaker_badge_side", "left") or "left"),
             speaker_badge_y=float(getattr(settings, "speaker_badge_y", 15.5) or 15.5),
             speaker_profiles=getattr(settings, "speaker_profiles", None) or None,
+            shot_layouts=[o for o in (clip.get("shot_layouts") or []) if isinstance(o, dict)] or None,
+            card_faces=card_faces,
             moments_plan=moments_plan,
             effect_sfx=want_sfx,
             progress_bar=bool(getattr(settings, "progress_bar", False)),
@@ -839,7 +966,9 @@ async def render_single_batch_clip(
                 from backend.services.hook_library import prepend_hook
                 hook_file = hook_video_file
                 overlay = card_ass if card_ass and os.path.exists(card_ass) else None
-                if not overlay and bool(getattr(settings, "first_frame_cover", False)) and ass_path and os.path.exists(ass_path):
+                # the opening card (or the story-headline sentence) also sits on the hook, so the message reads from 0:00
+                if not overlay and (bool(getattr(settings, "first_frame_cover", False)) or hook_style == "narrative" or label_card) \
+                        and ass_path and os.path.exists(ass_path):
                     from backend.services.hook_library import cover_ass
                     overlay = cover_ass(ass_path, ass_path.replace(".ass", "_cover.ass"), hook_len)
                 from backend.video_engine import FONTS_DIR

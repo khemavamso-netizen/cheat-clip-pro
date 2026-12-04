@@ -241,8 +241,8 @@ def build_ffmpeg_filtergraph(
     elif aspect_ratio == "9:16" and crop_x_percent is None and face_box and face_box.get("shots"):
         # Full Bleed 9:16, re-centred on the speaker in every shot (crop x is evaluated per frame).
         # Shots showing several people can be stacked tiles (auto split-screen, "2/3 speakers" layouts).
-        from backend.video.shot_framing import (TILE_ASPECT, TILE_CROP_H, piecewise_crop_ratio_expr,
-                                                tile_crop_exprs, tiles_enable_expr)
+        from backend.video.shot_framing import (GRID_CROP_H, GRID_INSET, TILE_ASPECT, TILE_CROP_H, grid_stack,
+                                                piecewise_crop_ratio_expr, tile_crop_exprs, tiles_enable_expr)
         shots = face_box["shots"]
         cx_expr = piecewise_crop_ratio_expr(shots, lambda cx: max(0.05, min(0.95, float(cx))))
         full_crop = f"crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos"
@@ -257,15 +257,21 @@ def build_ffmpeg_filtergraph(
             cur = "sv_l0"
             for k, enable in stacks:
                 grid = k == 4                      # 4 people: 2x2 grid of 540x960 tiles
+                cells = grid and grid_stack(shots)  # video-call grid source: never crop across a cell border
                 tile_w, tile_h = (540, 960) if grid else (1080, 1920 // k)
-                h = f"ih*{TILE_CROP_H[k]}"
+                h = f"ih*{GRID_CROP_H if cells else TILE_CROP_H[k]}"
                 w = f"{h}*{TILE_ASPECT[k]:.5f}"
                 for i in range(k):
                     x_r, y_r = tile_crop_exprs(shots, k, i)
-                    chain.append(
-                        f"[sv_{k}_{i}_raw]crop='min(iw,{w})':{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':"
-                        f"'max(0,min(ih-oh,ih*({y_r})-oh*0.38))',scale={tile_w}:{tile_h}:flags=lanczos,setsar=1[sv_{k}_{i}]"
-                    )
+                    if cells:
+                        cell_x = f"iw*(0.5*gte({x_r},0.5)+{GRID_INSET})"
+                        crop = (f"crop='min(iw*{0.5 - 2 * GRID_INSET:.3f},{w})':{h}:"
+                                f"'max({cell_x},min({cell_x}+iw*{0.5 - 2 * GRID_INSET:.3f}-ow,iw*({x_r})-ow/2))':"
+                                f"'ih*(0.5*gte({y_r},0.5)+{GRID_INSET})'")
+                    else:
+                        crop = (f"crop='min(iw,{w})':{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':"
+                                f"'max(0,min(ih-oh,ih*({y_r})-oh*0.38))'")
+                    chain.append(f"[sv_{k}_{i}_raw]{crop},scale={tile_w}:{tile_h}:flags=lanczos,setsar=1[sv_{k}_{i}]")
                 if grid:
                     seps = (",drawbox=x=537:y=0:w=6:h=1920:color=black@0.85:t=fill"
                             ",drawbox=x=0:y=957:w=1080:h=6:color=black@0.85:t=fill")

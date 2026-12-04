@@ -74,6 +74,7 @@ class RenderSettingsModel(BaseModel):
     speaker_profiles: Optional[List[Dict[str, Any]]] = None  # [{"name", "sig"}] people the user named
     speaker_colors: bool = True        # each identified speaker gets their own caption highlight colour
     auto_split: bool = True            # two people trading lines in one camera shot -> stacked split-screen (9:16)
+    smart_split: bool = False          # 9:16: tiles by head count per shot (1 -> crop, 2/3 -> stacked, 4 -> 2x2 grid)
     smart_trim: bool = True            # tidy clip edges: first/last complete word, no shot flash at the edges
 
     # Hook intro: big text card at 0:00 (text is computed per clip by the client: clip["hook_intro_text"])
@@ -102,6 +103,8 @@ class RenderSettingsModel(BaseModel):
     hook_max_pct: Optional[float] = None    # campaign rule: hook (video + cold open) at most N % of the clip
     outro_video_project: Optional[str] = None   # closing bumper from the library (e.g. a film's release-date bumper)
     outro_video_file: Optional[str] = None
+    brand_account: Optional[str] = None   # brand preset account id (e.g. secuil.pop): wordmark + brand captions/cards
+    narrative_seconds: float = 0.0     # story-headline card: 0 = whole clip, else only the first N seconds
     banned_phrases: List[str] = []     # campaign: words AI-written text must never use
     blur_bystanders: bool = False      # blur faces much smaller than the speakers' (audience, passers-by)
     end_question: bool = False         # a question in the last seconds that invites comments

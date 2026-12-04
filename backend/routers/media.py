@@ -312,7 +312,8 @@ async def clip_face_box(payload: dict):
             speakers: dict = {}
             shots = await asyncio.to_thread(detect_shot_framing, str(file_path), YUNET_MODEL_PATH,
                                             float(box.get("cx", 0.5)), float(box.get("cy", 0.35)),
-                                            payload.get("auto_split", True) is not False, speakers, stacked)
+                                            payload.get("auto_split", True) is not False, speakers, stacked,
+                                            bool(payload.get("smart_split")) and not stacked)
             if shots:
                 box = {**box, "shots": shots, "speakers": _speakers_payload(speakers, payload.get("speaker_profiles"))}
         except Exception as exc:
@@ -321,6 +322,7 @@ async def clip_face_box(payload: dict):
 
 
 _PREVIEW_FRAMING_CACHE: dict = {}
+PREVIEW_RENDER_HEIGHT = 1080   # the preview analyses a 360p copy; renders use the <=1080p source (anti-blur check)
 MIN_SPEAKER_SEC = 2.0
 
 
@@ -363,7 +365,10 @@ async def preview_framing(payload: dict):
     if not video_id or end <= start or end - start > 600:
         raise HTTPException(status_code=400, detail="Invalid clip window")
     allow_split = payload.get("auto_split", True) is not False
-    key = (video_id, round(start, 2), round(end, 2), allow_split)
+    smart_split = bool(payload.get("smart_split"))
+    # the "2/3/4 speakers" presets stack every shot like the render does (force_tiles), so the preview matches
+    stacked = {"two_speaker": 2, "three_speaker": 3, "four_speaker": 4}.get(str(payload.get("streamer_preset") or ""), 0)
+    key = (video_id, round(start, 2), round(end, 2), allow_split, smart_split, stacked)
     if key in _PREVIEW_FRAMING_CACHE:
         return _PREVIEW_FRAMING_CACHE[key]
     video_url = str(payload.get("video_url") or "") or canonical_video_url(video_id)
@@ -371,7 +376,9 @@ async def preview_framing(payload: dict):
     if not path:
         return {"shots": [], "ready": False}
     speakers: dict = {}
-    shots = await asyncio.to_thread(detect_shot_framing, path, YUNET_MODEL_PATH, 0.5, 0.35, allow_split, speakers)
+    shots = await asyncio.to_thread(detect_shot_framing, path, YUNET_MODEL_PATH, 0.5, 0.35, allow_split, speakers,
+                                     force_tiles=stacked, smart_split=smart_split and not stacked,
+                                     render_height=PREVIEW_RENDER_HEIGHT)
     result = {"shots": shots, "ready": True, "speakers": _speakers_payload(speakers)}
     _PREVIEW_FRAMING_CACHE[key] = result
     return result
@@ -564,6 +571,28 @@ async def campaign_presets():
         return {"presets": []}
 
 
+@router.get("/api/brands")
+async def brands_list():
+    """Brand accounts from backend/data/brands (e.g. SECUIL × SELA): colours, wordmark, highlight."""
+    from backend.services.brands import public_list
+    return {"accounts": await asyncio.to_thread(public_list)}
+
+
+@router.get("/api/brands/wordmark/{account_id}")
+async def brand_wordmark(account_id: str):
+    """The account's wordmark watermark as PNG (for the Studio preview)."""
+    from backend.services.brands import get_account, wordmark_png
+    acc = get_account(account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Unknown brand account")
+    out = TEMP_DIR / "fx" / f"wordmark_{re.sub(r'[^a-zA-Z0-9_.-]', '_', account_id)}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    path = await asyncio.to_thread(wordmark_png, acc, str(out))
+    if not path:
+        raise HTTPException(status_code=500, detail="Could not draw the wordmark")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/hook-library")
 async def hook_library_list():
     """Hook videos grouped by project."""
@@ -617,7 +646,7 @@ async def hook_library_edit(project: str, name: str, payload: dict):
     num = lambda k: float(payload[k]) if payload.get(k) is not None else None
     out = await asyncio.to_thread(edit_hook, project, name, num("start"), num("end"),
                                   payload.get("mute") if payload.get("mute") is not None else None,
-                                  str(payload.get("rename") or "") or None, num("focus"))
+                                  str(payload.get("rename") or "") or None, num("focus"), payload.get("fit"))
     if not out:
         raise HTTPException(status_code=400, detail="Could not edit this hook")
     return out

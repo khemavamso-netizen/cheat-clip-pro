@@ -47,7 +47,7 @@ def list_folder_videos(fid: str, depth: int = 2, limit: int = 200, _seen: Option
         if e["kind"] == "folder":
             if depth > 0:
                 videos += list_folder_videos(e["id"], depth - 1, limit - len(videos), seen)
-        elif e["name"].lower().endswith(VIDEO_EXT):
+        elif e["name"].lower().endswith(VIDEO_EXT) and not e["name"].startswith("._"):   # skip macOS "._" metadata files
             videos.append({"id": e["id"], "name": e["name"],
                            "url": f"https://drive.google.com/file/d/{e['id']}/view"})
     return videos[:limit]

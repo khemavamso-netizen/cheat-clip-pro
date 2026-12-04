@@ -25,7 +25,7 @@ import { isWebCodecsGpuSupported } from '../services/webcodecsRenderer';
 import { isNewLayout, isFacecamPreset, LAYOUT_DEFAULT_POSITIONS } from '../utils/layoutPresets';
 import { SAFE_ZONE_OPTIONS } from '../utils/safeZones';
 import { HOOK_INTRO_STYLES, buildHookText, detectClipLanguage, type HookIntroStyle } from '../utils/hookIntro';
-import { framingCxAt, framingShotAt, type FramingShot } from '../utils/framing';
+import { applyLayoutOverrides, framingCxAt, framingShotAt, type FramingShot } from '../utils/framing';
 import { findProfileName, setProfileName, type DetectedSpeaker } from '../utils/speakerProfiles';
 import { fetchClipMoments, getCachedMoments, momentsKey, setMomentsBrollSource, type ClipMoments } from '../utils/aiMoments';
 import BrollLibraryPanel from './BrollLibraryPanel';
@@ -34,6 +34,8 @@ import AlgoCheckPanel from './AlgoCheckPanel';
 import PostingCalendar from './PostingCalendar';
 import HookLibraryPanel from './HookLibraryPanel';
 import OutroPicker from './OutroPicker';
+import ShotLayoutEditor from './ShotLayoutEditor';
+import BrandPicker from './BrandPicker';
 import { toAlgoPlatform } from '../utils/platformAlgo';
 import { applyWordFixes, getWordFixes, removeWordFix, setWordFix } from '../utils/wordFixes';
 import type {
@@ -63,6 +65,8 @@ import { CAPTION_LEAD_SEC, getFontWeightForFamily, getFontFamilyWithFallback, wr
 import { checkRenderAgainstCampaign, getActivePreset, POST_PLATFORM_IDS, type PostPlatformId } from '../utils/campaignPresets';
 import { markPosted } from '../utils/postTracker';
 import PostTracker from './PostTracker';
+import ShotFramePreview from './ShotFramePreview';
+import { getShotLayouts } from '../utils/shotLayouts';
 
 interface CaptionWord {
   text: string;
@@ -306,6 +310,7 @@ export interface StudioPreferences {
   coldOpenSeconds?: number;
   smartTrim?: boolean;
   autoSplit?: boolean;
+  smartSplit?: boolean;
   speakerColors?: boolean;
   speakerBadges?: boolean;
   speakerBadgeSide?: 'left' | 'right';
@@ -332,6 +337,8 @@ export interface StudioPreferences {
   hookVideoMaxSec?: number;
   outroVideoProject?: string;
   outroVideoFile?: string;
+  narrativeSeconds?: number;
+  brandAccount?: string;
   endTeaser?: boolean;
   seriesMode?: boolean;
   autoCover?: boolean;
@@ -427,6 +434,7 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   coldOpenSeconds: 2.5,
   smartTrim: true,
   autoSplit: true,
+  smartSplit: false,
   speakerColors: true,
   speakerBadges: false,
   speakerBadgeSide: 'left',
@@ -453,6 +461,8 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   hookVideoMaxSec: 4,
   outroVideoProject: '',
   outroVideoFile: '',
+  narrativeSeconds: 0,
+  brandAccount: '',
   endTeaser: false,
   seriesMode: false,
   autoCover: false,
@@ -636,6 +646,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [coldOpenSeconds, setColdOpenSeconds] = useState<number>(() => getSavedStudioPreferences().coldOpenSeconds ?? DEFAULT_STUDIO_PREFS.coldOpenSeconds);
   const [smartTrim, setSmartTrim] = useState<boolean>(() => getSavedStudioPreferences().smartTrim ?? DEFAULT_STUDIO_PREFS.smartTrim);
   const [autoSplit, setAutoSplit] = useState<boolean>(() => getSavedStudioPreferences().autoSplit ?? DEFAULT_STUDIO_PREFS.autoSplit ?? true);
+  const [smartSplit, setSmartSplit] = useState<boolean>(() => getSavedStudioPreferences().smartSplit ?? DEFAULT_STUDIO_PREFS.smartSplit ?? false);
   const [speakerColors, setSpeakerColors] = useState<boolean>(() => getSavedStudioPreferences().speakerColors ?? DEFAULT_STUDIO_PREFS.speakerColors ?? true);
   const [speakerBadges, setSpeakerBadges] = useState<boolean>(() => getSavedStudioPreferences().speakerBadges ?? false);
   const [censorProfanity, setCensorProfanity] = useState<boolean>(() => getSavedStudioPreferences().censorProfanity ?? false);
@@ -670,6 +681,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [hookVideoMaxSec, setHookVideoMaxSec] = useState<number>(() => getSavedStudioPreferences().hookVideoMaxSec ?? 4);
   const [outroVideoProject, setOutroVideoProject] = useState<string>(() => getSavedStudioPreferences().outroVideoProject ?? '');
   const [outroVideoFile, setOutroVideoFile] = useState<string>(() => getSavedStudioPreferences().outroVideoFile ?? '');
+  const [narrativeSeconds, setNarrativeSeconds] = useState<number>(() => getSavedStudioPreferences().narrativeSeconds ?? 0);
+  const [brandAccount, setBrandAccount] = useState<string>(() => getSavedStudioPreferences().brandAccount ?? '');
   const [endTeaser, setEndTeaser] = useState<boolean>(() => getSavedStudioPreferences().endTeaser ?? false);
   const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
   const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
@@ -1182,15 +1195,16 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
   // Framing timeline for the previewed clip (cuts + active speaker), computed by the backend on a 360p copy.
   const [previewShots, setPreviewShots] = useState<{ key: string; shots: FramingShot[]; speakers: DetectedSpeaker[] }>({ key: '', shots: [], speakers: [] });
-  const previewShotsKey = `${videoId}|${clipStart.toFixed(2)}|${clipEnd.toFixed(2)}|${autoSplit ? 1 : 0}`;
+  const stackedPreset = streamerPreset === 'two_speaker' || streamerPreset === 'three_speaker' || streamerPreset === 'four_speaker';
+  const previewShotsKey = `${videoId}|${clipStart.toFixed(2)}|${clipEnd.toFixed(2)}|${autoSplit ? 1 : 0}|${smartSplit ? 1 : 0}|${stackedPreset ? streamerPreset : ''}`;
   useEffect(() => {
-    if (!videoId || !currentPreviewClip || streamerPreset !== 'none' || facecamPosition !== 'auto') return;
+    if (!videoId || !currentPreviewClip || !(stackedPreset || (streamerPreset === 'none' && facecamPosition === 'auto'))) return;
     let alive = true;
     const userCookies = getStoredCookies();
     fetch('/api/preview-framing', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ video_id: videoId, video_url: videoUrl || '', start: clipStart, end: clipEnd, cookies: userCookies || undefined, auto_split: autoSplit }),
+      body: JSON.stringify({ video_id: videoId, video_url: videoUrl || '', start: clipStart, end: clipEnd, cookies: userCookies || undefined, auto_split: autoSplit, smart_split: smartSplit, streamer_preset: stackedPreset ? streamerPreset : undefined }),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -1200,16 +1214,25 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     return () => { alive = false; };
   }, [previewShotsKey, videoId, videoUrl, clipStart, clipEnd, currentPreviewClip, streamerPreset, facecamPosition]);
   const activePreviewShots = previewShots.key === previewShotsKey ? previewShots.shots : [];
+  // what the render will show: the detected shots with the user's per-shot layouts (Studio → Layout) applied
+  const [shotLayoutsRev, setShotLayoutsRev] = useState(0);
+  const framedPreviewShots = useMemo(
+    () => applyLayoutOverrides(activePreviewShots, getShotLayouts(videoId || '', clipStart, clipEnd)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activePreviewShots, videoId, clipStart, clipEnd, shotLayoutsRev]);
   const previewSpeakers = previewShots.key === previewShotsKey ? previewShots.speakers.filter((sp) => sp.photo) : [];
   const speakerName = (sp: DetectedSpeaker) => speakerNameDrafts[String(sp.id) + previewShotsKey] ?? findProfileName(sp.sig, sp.emb);
   const previewBadgeSpeaker = (() => {
     if (!speakerBadges || previewSpeakers.length < 2 || aspectRatio === '16:9_landscape') return null;
-    const shot = framingShotAt(activePreviewShots, currentTime - clipStart);
+    const shot = framingShotAt(framedPreviewShots, currentTime - clipStart);
     if (!shot || shot.split || typeof shot.speaker !== 'number') return null;
     return previewSpeakers.find((sp) => sp.id === shot.speaker) ?? null;
   })();
   const followsShots = activePreviewShots.length > 0 && !isManualCropX && enableFaceTracking
     && streamerPreset === 'none' && facecamPosition === 'auto' && aspectRatio === '9:16';
+  // Same frame as the render (tiles / grid / crop), drawn from the live player onto a canvas over it
+  const previewDrawsShots = framedPreviewShots.length > 0 && !isManualCropX && (followsShots || stackedPreset)
+    && framedPreviewShots.some((s) => (s.tiles?.length ?? 0) >= 2 || s.split);
 
   // AI effects preview: ask the AI for this clip's moments once (cached and reused by the render)
   const aiEffectsOn = aiKeywords || aiPunchZoom || aiBroll || aiSfx;
@@ -1245,7 +1268,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   // Calculate horizontal crop percentage (0 = leftmost edge, 50 = center, 100 = rightmost edge)
   const previewCropPercent = useMemo(() => {
     if (followsShots) {
-      const cx = Math.max(0.08, Math.min(0.92, framingCxAt(activePreviewShots, currentTime - clipStart)));
+      const cx = Math.max(0.08, Math.min(0.92, framingCxAt(framedPreviewShots, currentTime - clipStart)));
       // same mapping as the renderers: crop centred on cx, clamped to the frame (9:16 window = 0.316 of 16:9 width)
       return Math.max(0, Math.min(100, ((cx - 0.158) / 0.684) * 100));
     }
@@ -1278,7 +1301,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       }
     }
     return 50;
-  }, [isManualCropX, manualCropX, enableFaceTracking, aspectRatio, streamerPreset, facecamPosition, faceBox, followsShots, activePreviewShots, currentTime, clipStart]);
+  }, [isManualCropX, manualCropX, enableFaceTracking, aspectRatio, streamerPreset, facecamPosition, faceBox, followsShots, framedPreviewShots, currentTime, clipStart]);
 
   // Helper duration formatter
   const formatDuration = (seconds: number) => {
@@ -2231,6 +2254,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       coldOpenSeconds,
       smartTrim,
       autoSplit,
+      smartSplit,
       speakerColors,
       speakerBadges,
       speakerBadgeSide,
@@ -2257,6 +2281,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hookVideoMaxSec,
       outroVideoProject,
       outroVideoFile,
+      narrativeSeconds,
+      brandAccount,
       endTeaser,
       seriesMode,
       autoCover,
@@ -2297,7 +2323,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     };
     // Signature of the current settings: compared with the one the last render started with
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPrefsSig(JSON.stringify(prefs) + '|' + JSON.stringify(getWordFixes()));
+    // the per-shot layouts (Studio → Layout) of the clips being rendered travel with the render too
+    const layoutsSig = selectedClips.map((c) => getShotLayouts(videoId || '', c.start_time, c.end_time));
+    setPrefsSig(JSON.stringify(prefs) + '|' + JSON.stringify(getWordFixes()) + '|' + JSON.stringify(layoutsSig));
     try {
       localStorage.setItem(STUDIO_PREFS_KEY, JSON.stringify(prefs));
       recordPrefs(JSON.stringify(prefs));
@@ -2322,6 +2350,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     coldOpenSeconds,
     smartTrim,
     autoSplit,
+    smartSplit,
     speakerColors,
     speakerBadges,
     speakerBadgeSide,
@@ -2348,6 +2377,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     hookVideoMaxSec,
     outroVideoProject,
     outroVideoFile,
+    narrativeSeconds,
+    brandAccount,
     endTeaser,
     seriesMode,
     autoCover,
@@ -2385,6 +2416,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     fileNameSuffix,
     titlePrefix,
     titleSuffix,
+    selectedClips,
+    videoId,
+    shotLayoutsRev,
   ]);
 
   const handleResetToDefaults = () => {
@@ -2405,6 +2439,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setColdOpenSeconds(DEFAULT_STUDIO_PREFS.coldOpenSeconds);
     setSmartTrim(DEFAULT_STUDIO_PREFS.smartTrim);
     setAutoSplit(DEFAULT_STUDIO_PREFS.autoSplit ?? true);
+    setSmartSplit(DEFAULT_STUDIO_PREFS.smartSplit ?? false);
     setSpeakerColors(DEFAULT_STUDIO_PREFS.speakerColors ?? true);
     setSpeakerBadges(false);
     setSpeakerBadgeSide('left');
@@ -2565,6 +2600,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       coldOpenSeconds,
       smartTrim,
       autoSplit,
+      smartSplit,
       speakerColors,
       speakerBadges,
       speakerBadgeSide,
@@ -2624,6 +2660,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hookVideoMaxSec,
       outroVideoProject,
       outroVideoFile,
+      narrativeSeconds,
+      brandAccount,
       endTeaser: endTeaser || seriesOn,
       seriesMode: seriesOn,
       autoCover,
@@ -3372,6 +3410,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             <div className="group-header">
               <span className="group-title">{t.studio.finishingTitle}</span>
             </div>
+            <BrandPicker value={brandAccount} labels={t.studio.brandPicker} onChange={setBrandAccount} />
             <OutroPicker labels={t.studio.outro} project={outroVideoProject} file={outroVideoFile}
               required={Boolean(getActivePreset()?.requireOutro)}
               onChange={(p) => { if (p.project !== undefined) setOutroVideoProject(p.project); if (p.file !== undefined) setOutroVideoFile(p.file); }} />
@@ -3391,6 +3430,21 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
           </div>
 
           {/* 3b2. Speakers: optional "who is talking" badge with a face photo and a name */}
+          <div className="studio-card-group group-shot-layout">
+            {currentPreviewClip && videoId && aspectRatio === '9:16' && (
+              <ShotLayoutEditor key={previewShotsKey} videoId={videoId} start={clipStart} end={clipEnd}
+                shots={activePreviewShots} speakers={previewShots.key === previewShotsKey ? previewShots.speakers : []}
+                labels={t.studio.shotLayout}
+                onChange={() => setShotLayoutsRev((r) => r + 1)}
+                onSeek={(local) => {
+                  const tAbs = clipStart + local;
+                  if (directVideoRef.current) directVideoRef.current.currentTime = tAbs;
+                  else previewPlayerRef.current?.seekTo?.(tAbs, true);
+                  setCurrentTime(tAbs);
+                }} />
+            )}
+          </div>
+
           <div className="studio-card-group group-speakers">
             <div className="group-header">
               <span className="group-title">{t.studio.speakersTitle}</span>
@@ -3451,6 +3505,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               </button>
               <button type="button" className={`pill-btn ${autoSplit ? 'active' : ''}`} onClick={() => setAutoSplit(v => !v)} title={t.studio.autoSplitHint}>
                 {t.studio.autoSplit}
+              </button>
+              <button type="button" className={`pill-btn ${smartSplit ? 'active' : ''}`} onClick={() => setSmartSplit(v => !v)} title={t.studio.smartSplitHint}>
+                {t.studio.smartSplit}
               </button>
               <button type="button" className={`pill-btn ${speakerColors ? 'active' : ''}`} onClick={() => setSpeakerColors(v => !v)} title={t.studio.speakerColorsHint}>
                 {t.studio.speakerColors}
@@ -3517,10 +3574,21 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 <p className="safe-zone-hint">
                   {t.hookIntro.previewLabel}: <strong>{currentPreviewClip ? (buildHookText(currentPreviewClip, hookIntroStyle, hookIntroText, language) || '—') : '—'}</strong>
                 </p>
-                <label className="editing-slider">
-                  <span>{t.hookIntro.duration}: {hookIntroSeconds.toFixed(1)}s</span>
-                  <input type="range" min={1.5} max={4} step={0.5} value={hookIntroSeconds} onChange={e => setHookIntroSeconds(Number(e.target.value))} />
-                </label>
+                {hookIntroStyle === 'narrative' ? (
+                  <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                    <span className="safe-zone-hint" style={{ margin: 0 }}>{t.hookIntro.duration}:</span>
+                    {[0, 3, 5, 8].map((sec) => (
+                      <button key={sec} type="button" className={`pill-btn ${narrativeSeconds === sec ? 'active' : ''}`} onClick={() => setNarrativeSeconds(sec)}>
+                        {sec === 0 ? t.hookIntro.wholeClip : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <label className="editing-slider">
+                    <span>{t.hookIntro.duration}: {hookIntroSeconds.toFixed(1)}s</span>
+                    <input type="range" min={1.5} max={4} step={0.5} value={hookIntroSeconds} onChange={e => setHookIntroSeconds(Number(e.target.value))} />
+                  </label>
+                )}
               </>
             )}
             <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.6rem' }}>
@@ -6003,7 +6071,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   )}
 
                   {/* Schematic overlay for the podcast / screen layouts (exact geometry is applied at render time) */}
-                  {isNewLayout(streamerPreset) && (
+                  {isNewLayout(streamerPreset) && !previewDrawsShots && (
                     <div className="layout-schematic" aria-hidden="true">
                       {streamerPreset === 'two_speaker' && [0, 1].map(i => (
                         <div key={i} className="layout-tile" style={{ top: `${i * 50}%`, left: 0, width: '100%', height: '50%' }}>SPEAKER {i + 1}</div>
@@ -6035,6 +6103,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     <div className="wireframe-content-inner">
                       {/* HTML5 or YouTube Player slot - ALWAYS STABLY MOUNTED */}
                       {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')) ? (
+                        <>
                         <video
                           ref={directVideoRef}
                           src={videoUrl ? encodeURI(videoUrl) : `/api/video/${encodeURIComponent(videoId || '')}`}
@@ -6086,6 +6155,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                             }
                           }}
                         />
+                        {previewDrawsShots && (
+                          <ShotFramePreview videoRef={directVideoRef} shots={framedPreviewShots} clipStart={clipStart}
+                            style={{ transform: previewPunch ? 'scale(1.28)' : 'none', transition: 'transform 0.12s ease-out' }} />
+                        )}
+                        </>
                       ) : isTwitch ? (
                         <div
                           id="studio-preview-twitch-container"
@@ -6344,6 +6418,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   </div>
                 )}
 
+                {brandAccount && aspectRatio === '9:16' && (
+                  <img className="preview-brand-wordmark" src={`/api/brands/wordmark/${encodeURIComponent(brandAccount)}`} alt=""
+                    style={{ left: `${(90 / 1080) * 100}%`, top: `${(220 / 1920) * 100}%`, height: `${(72 / 1920) * 100}%`, maxWidth: `${(220 / 1080) * 100}%` }} />
+                )}
                 {handleEnabled && handleText.trim() && (
                   <div className="preview-handle" style={{
                     left: `${handleX}%`, top: `${handleY}%`, opacity: handleOpacity / 100,

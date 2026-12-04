@@ -9,6 +9,8 @@ export interface HookEditLabels {
   playPart: string;
   focus: string;
   focusHint: string;
+  fit: string;
+  fits: Record<'cover' | 'portrait' | 'contain', string>;
   mute: string;
   muted: string;
   rename: string;
@@ -20,7 +22,7 @@ export interface HookEditLabels {
 
 interface Props {
   project: string;
-  item: { name: string; duration: number; focus?: number; muted?: boolean };
+  item: { name: string; duration: number; focus?: number; muted?: boolean; fit?: 'cover' | 'portrait' | 'contain' };
   labels: HookEditLabels;
   onClose: () => void;
   onSaved: (newName: string) => void;
@@ -35,6 +37,7 @@ export default function HookEditModal({ project, item, labels, onClose, onSaved 
   const [start, setStart] = useState(0);
   const [end, setEnd] = useState(item.duration || 0);
   const [focus, setFocus] = useState(item.focus ?? 0.5);
+  const [fit, setFit] = useState<'cover' | 'portrait' | 'contain'>(item.fit || 'cover');
   const [mute, setMute] = useState(Boolean(item.muted));
   const [name, setName] = useState(item.name.replace(/\.[^.]+$/, ''));
   const [aspect, setAspect] = useState(16 / 9);
@@ -69,7 +72,7 @@ export default function HookEditModal({ project, item, labels, onClose, onSaved 
     setBusy(true);
     setErr('');
     try {
-      const body: Record<string, unknown> = { focus };
+      const body: Record<string, unknown> = { focus, fit };
       if (start > 0.05 || end < dur - 0.05) { body.start = start; body.end = end; }
       if (mute && !item.muted) body.mute = true;
       if (name.trim() && name.trim() !== item.name.replace(/\.[^.]+$/, '')) body.rename = name.trim();
@@ -87,7 +90,7 @@ export default function HookEditModal({ project, item, labels, onClose, onSaved 
   };
 
   // 9:16 frame over a wider video: its width share and left offset follow the focus slider
-  const frameShare = aspect > 9 / 16 ? (9 / 16) / aspect : 1;
+  const frameShare = fit === 'contain' ? 1 : aspect > (fit === 'portrait' ? 4 / 5 : 9 / 16) ? (fit === 'portrait' ? 4 / 5 : 9 / 16) / aspect : 1;
   const frameLeft = (1 - frameShare) * focus;
 
   return (
@@ -125,6 +128,11 @@ export default function HookEditModal({ project, item, labels, onClose, onSaved 
             onChange={(e) => { const v = Math.max(Number(e.target.value), start + 0.5); setEnd(Math.min(dur, v)); if (videoRef.current) videoRef.current.currentTime = Math.max(start, Math.min(dur, v) - 0.4); }} />
           <b>{fmt(end)}</b>
         </label>
+        <div className="hook-edit-row">{labels.fit}
+          {(['cover', 'portrait', 'contain'] as const).map((f) => (
+            <button key={f} type="button" className={`pill-btn ${fit === f ? 'active' : ''}`} onClick={() => setFit(f)}>{labels.fits[f]}</button>
+          ))}
+        </div>
         {frameShare < 1 && (
           <label className="hook-edit-row" title={labels.focusHint}>{labels.focus}
             <input type="range" min={0} max={1} step={0.01} value={focus} onChange={(e) => setFocus(Number(e.target.value))} />

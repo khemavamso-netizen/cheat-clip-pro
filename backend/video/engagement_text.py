@@ -9,6 +9,7 @@ AI text when an engine is configured, otherwise simple fallbacks.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 import textwrap
 from typing import Any, Dict, List, Optional, Sequence
@@ -216,6 +217,100 @@ def narrative_events(sentence: str, seconds: float, font: str = "Helvetica Neue"
     if handle:
         ev.append(f"Dialogue: 7,0:00:00.00,{end},NarrBrand,,0,0,0,,{{\\an3\\pos({x1 - 14},{y_bottom - 8})}}{handle.upper().lstrip('@')}")
     return styles + ev
+
+
+# ── SECUIL hook label: short uppercase headline on the account colour (brand kit: max 3 lines, 76-96 px) ──
+
+APP_FONTS = Path(__file__).resolve().parents[1] / "fonts"
+
+
+def short_hook_prompt(title: str, sentence: str, text: str, lang: str, avoid: Sequence[str] = ()) -> str:
+    lang_name = "Indonesian" if lang == "id" else "English"
+    return (
+        "Write a very short on-screen hook headline for a short video (TikTok): 4 to 8 words, punchy, accurate to what "
+        "is said, no clickbait, no emojis, no hashtags.\n"
+        f"Clip title: {title}\nLonger headline: {sentence}\nWhat is said:\n---\n{text[:2000]}\n---\n"
+        f"In {lang_name}. The transcript comes from speech recognition: fix misheard words using the title; if unsure "
+        "about a name, leave it out.\n" + _avoid(avoid) +
+        'Reply with JSON only: {"hook": "..."}'
+    )
+
+
+def parse_short_hook(raw: str) -> Optional[str]:
+    d = _json(raw)
+    h = _clean((d or {}).get("hook"), 70).rstrip(".")
+    return h if 2 <= len(h.split()) <= 10 else None
+
+
+def _font_path(family: str) -> Optional[str]:
+    f = next((x for x in APP_FONTS.glob("*.[ot]tf") if x.stem.lower() == family.lower()), None)
+    return str(f) if f else None
+
+
+def _measurer(font: str, size: int):
+    path = _font_path(font)
+    try:
+        from PIL import ImageFont
+        f = ImageFont.truetype(path, size) if path else None
+        if f:
+            return lambda t: f.getlength(t)
+    except Exception:
+        pass
+    return lambda t: len(t) * size * 0.45
+
+
+def _balanced(words: List[str], k: int, w) -> Optional[List[str]]:
+    """Split words into k lines minimising the widest line (small word counts: exhaustive)."""
+    n = len(words)
+    if k > n:
+        return None
+    if k == 1:
+        return [" ".join(words)]
+    best, best_w = None, None
+    from itertools import combinations
+    for cuts in combinations(range(1, n), k - 1):
+        parts = [" ".join(words[a:b]) for a, b in zip((0,) + cuts, cuts + (n,))]
+        widest = max(w(x) for x in parts)
+        if best_w is None or widest < best_w:
+            best, best_w = parts, widest
+    return best
+
+
+def label_lines(text: str, max_w: int = 750, font: str = "Anton", sizes=range(96, 75, -4), max_lines: int = 3,
+                pad: int = 14, max_h: Optional[int] = None):
+    """Biggest size (then fewest lines) whose evenly split lines fit `max_w` px (box padding included) and, if
+    given, `max_h` px in height. None when nothing fits."""
+    words = text.upper().split()
+    if not words or len(words) > 14:
+        return None
+    for size in sizes:
+        w = _measurer(font, size)
+        for k in range(1, max_lines + 1):
+            if max_h is not None and int(size * 1.22) * k > max_h:
+                break
+            lines = _balanced(words, k, w)
+            if lines and all(w(l) + 2 * pad <= max_w for l in lines):
+                return size, lines
+    return None
+
+
+def label_hook_events(text: str, seconds: float, font_family: str, fg: str, bg: str, x: int = 90, top: int = 340,
+                      max_w: int = 750, font_file_stem: str = "Anton") -> List[str]:
+    """Uppercase label lines on the account colour, left-aligned. The group's height is stored in the Name field
+    ("h=...") so the card can be moved away from faces later."""
+    fit = label_lines(text, max_w, font_file_stem)
+    if not fit:
+        return []
+    size, lines = fit
+    line_h = int(size * 1.22)
+    h = line_h * len(lines)
+    end = _ts(max(1.0, seconds))
+    def col(c: str) -> str:
+        c = c.lstrip("#")
+        return f"&H00{c[4:6]}{c[2:4]}{c[0:2]}".upper()
+    styles = [f"Style: SecHook,{font_family},{size},{col(fg)},{col(fg)},{col(bg)},{col(bg)},0,0,0,0,100,100,1,0,3,14,0,7,0,0,0,1"]
+    return styles + [f"Dialogue: 8,0:00:00.00,{end},SecHook,h={h},0,0,0,,{{\\an7\\pos({x},{top + i * line_h})\\fad(0,180)}}{l}"
+                     for i, l in enumerate(lines)]
 
 
 # ── comment question ─────────────────────────────────────────────────────────────────────────────

@@ -4010,12 +4010,15 @@ def render_clip_to_mp4(
     zoom_strength: float = 1.12,
     audio_cleanup: str = "off",
     auto_split: bool = True,
+    smart_split: bool = False,
     speaker_colors: bool = True,
     gameplay_cams_top: bool = True,
     speaker_badges: bool = False,
     speaker_badge_side: str = "left",
     speaker_badge_y: float = 15.5,
     speaker_profiles: Optional[List[Dict[str, Any]]] = None,
+    shot_layouts: Optional[List[Dict[str, Any]]] = None,
+    card_faces: Optional[Dict[str, Any]] = None,
     moments_plan: Optional[Dict[str, Any]] = None,
     effect_sfx: bool = False,
     progress_bar: bool = False,
@@ -4100,7 +4103,12 @@ def render_clip_to_mp4(
             from backend.video.shot_framing import detect_shot_framing, remap_shots
             shots = detect_shot_framing(video_path, YUNET_MODEL_PATH, fallback_cx=float(face_box.get("cx", 0.5)),
                                         fallback_cy=float(face_box.get("cy", 0.35)), allow_split=auto_split,
-                                        speakers_out=detected_speakers, force_tiles=stacked_tiles)
+                                        speakers_out=detected_speakers, force_tiles=stacked_tiles,
+                                        smart_split=smart_split and not stacked_tiles)
+            if shots and shot_layouts:
+                from backend.video.shot_framing import apply_layout_overrides
+                shots = apply_layout_overrides(shots, shot_layouts)
+                logger.info(f"Layout overrides applied ({len(shot_layouts)})")
             if shots:
                 face_box = {**face_box, "shots": remap_shots(shots, keep_segments)}
                 if effect_sfx and moments_plan is not None:
@@ -4131,6 +4139,20 @@ def render_clip_to_mp4(
                 logger.info(f"Per-shot framing: {len(shots)} shots -> " + ", ".join(f"{s['start']:.1f}s@{s['cx']:.2f}" for s in shots))
         except Exception as shot_err:
             logger.warning(f"Per-shot framing skipped: {shot_err}")
+
+    # Brand label hook (SECUIL): lay it out where it covers no face during the seconds it is on screen
+    if card_faces and ass_subtitles_path and os.path.exists(ass_subtitles_path) and aspect_ratio == "9:16":
+        try:
+            from backend.services.brands import face_bands_from_shots, relayout_label
+            until = float(card_faces.get("until") or 4.0)
+            bands = face_bands_from_shots(face_box.get("shots") or [], float(face_box.get("cy", 0.38)), until)
+            bands += [tuple(b) for b in (card_faces.get("extra_bands") or [])]
+            placed = relayout_label(ass_subtitles_path, bands, card_faces.get("style", "SecHook"))
+            if placed:
+                logger.info(f"Hook label placed in the {placed['slot']} slot (y={placed['top']}, {placed['size']}px, "
+                            f"{len(placed['lines'])} lines) away from {len(bands)} face band(s)")
+        except Exception as card_err:
+            logger.warning(f"Hook label placement skipped: {card_err}")
 
     zoom_filter = None
     punch_windows = list((moments_plan or {}).get("punch") or [])

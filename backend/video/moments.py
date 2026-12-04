@@ -47,7 +47,7 @@ def build_prompt(words: Sequence[Dict[str, Any]], title: str = "", lang: str = "
         "Return ONLY JSON, no prose:\n"
         "{\n"
         '  "keywords": [{"phrase": "1-3 words: a number, name or shocking word", "label": "short on-screen text (max 3 words)", "emoji": "one emoji"}],\n'
-        '  "punchline": {"phrase": "3-8 words: the funniest / most shocking line"},\n'
+        '  "punchline": {"phrase": "3-12 words: the clip\'s peak - the funniest line (the joke right before people laugh), the most shocking reveal, or the most valuable insight / key lesson"},\n'
         '  "broll": [{"phrase": "1-4 words naming something concrete that can be pictured", "prompt": "English image prompt, concrete objects/scene, no text, no people\'s faces", "tag": "library file tag when a list is given"}]\n'
         "}\n"
         f"Rules: 2-{MAX_KEYWORDS} keywords, exactly 1 punchline, 0-{MAX_BROLL} broll (only concrete things: objects, places, "

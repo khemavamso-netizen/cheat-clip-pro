@@ -119,21 +119,46 @@ TRACK_GAP = 0.09            # faces whose centres are closer than this (frame wi
 SIG_EVERY = 5               # appearance signature every Nth analysed frame (0.5 s)
 SIG_MATCH = 0.38            # Bhattacharyya distance under which two signatures are the same person
 SPLIT_MIN_SEC = 2.0         # shorter two-shots keep the single crop (a split that flashes is worse)
+TRACK_ROW_GAP = 0.2         # faces further apart than this vertically (frame heights) are different people (grids)
+SMART_MAX_TILES = 4         # smart split: 2-4 people get a tile each, a bigger group follows the speaker
+MAX_TILE_UPSCALE = 2.0      # automatic tiles never enlarge the source more than this (blurry); follow the speaker
+SMART_PRESENCE = 0.6        # smart split: a person counts when seen in this share of the shot's frames
 PAN_SEC = 0.4               # glide time when the speaker changes inside one camera shot
 SPEAK_MARGIN = 1.35         # winner's mouth motion must beat the runner-up by this factor
 
 
+def _rotation(video_path: str) -> int:
+    """Display rotation of the first video stream (phone videos are often stored sideways + a rotation flag)."""
+    import json as _json
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream_side_data=rotation:stream_tags=rotate", "-of", "json", str(video_path)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20).stdout
+        st = (_json.loads(out or "{}").get("streams") or [{}])[0]
+        rot = st.get("tags", {}).get("rotate")
+        for sd in st.get("side_data_list") or []:
+            if "rotation" in sd:
+                rot = sd["rotation"]
+        return int(float(rot or 0)) % 360
+    except Exception:
+        return 0
+
+
 def _probe_size(video_path: str) -> Tuple[int, int, float]:
+    """Width / height as displayed (ffmpeg auto-rotates frames, so a 90° flag swaps them) and duration."""
     import cv2
     cap = cv2.VideoCapture(str(video_path))
     try:
+        cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 0)
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        return w, h, (n / fps if n else 0.0)
     finally:
         cap.release()
+    if _rotation(video_path) in (90, 270):
+        w, h = h, w
+    return w, h, (n / fps if n else 0.0)
 
 
 def _iter_small_frames(video_path: str, width: int, height: int, fps: float = SAMPLE_FPS):
@@ -210,11 +235,16 @@ def mouth_activity(g0, g1, face: Dict[str, Any]) -> Optional[float]:
 
 
 def _assign_tracks(tracks: List[Dict[str, Any]], faces: Sequence[Dict[str, Any]]) -> List[int]:
-    """Matches faces to existing tracks by horizontal position (people sit still in podcasts)."""
+    """
+    Matches faces to existing tracks by horizontal position (people sit still in podcasts); faces in another
+    row (video-call grids: top-left vs bottom-left) never join the same track.
+    """
     ids = []
     for f in faces:
         best, dist = None, TRACK_GAP
         for i, tr in enumerate(tracks):
+            if abs(tr["cy"] - f["cy"]) > TRACK_ROW_GAP:
+                continue
             d = abs(tr["cx"] - f["cx"])
             if d < dist:
                 best, dist = i, d
@@ -230,6 +260,7 @@ def _assign_tracks(tracks: List[Dict[str, Any]], faces: Sequence[Dict[str, Any]]
         if f.get("emb") is not None:
             tr.setdefault("embs", []).append(f["emb"])
         tr["cx"] = 0.8 * tr["cx"] + 0.2 * f["cx"]
+        tr["cy"] = 0.8 * tr["cy"] + 0.2 * f["cy"]
         ids.append(best)
     return ids
 
@@ -296,17 +327,103 @@ def wants_split(speakers: Sequence[Optional[int]], n_people: int, duration: floa
 
 def _tiles_entry(a: float, b: float, centres: Sequence[Tuple[float, float]]) -> Dict[str, Any]:
     """Shot shown as stacked tiles, one per person (left-to-right in the source = top-to-bottom)."""
-    centres = sorted(centres)
+    centres, grid = sorted(centres), False
+    if len(centres) == 4:
+        # video-call grid (two rows of two): reading order, so the 2x2 output keeps the source arrangement
+        ys = sorted(y for _, y in centres)
+        if ys[2] - ys[1] > TRACK_ROW_GAP:
+            mid = (ys[1] + ys[2]) / 2
+            top, bottom = [c for c in centres if c[1] < mid], [c for c in centres if c[1] >= mid]
+            if len(top) == 2:
+                centres, grid = top + bottom, True
     tiles = [{"cx": round(x, 3), "cy": round(y, 3)} for x, y in centres]
     entry = {"start": a, "end": b, "cx": sum(x for x, _ in centres) / len(centres),
              "cy": sum(y for _, y in centres) / len(centres), "found": True, "tiles": tiles}
     if len(tiles) == 2:
         entry["split"] = {"top": tiles[0], "bottom": tiles[1]}
+    if grid:
+        entry["grid"] = True   # each tile is cropped inside its own cell of the source grid
     return entry
 
 
+def tile_upscale(k: int, src_w: int, src_h: int, grid: bool = False) -> float:
+    """How much a k-tile stack enlarges the source (output tile px / source crop px). Pure function."""
+    tile_w, tile_h = (540, 960) if k == 4 else (1080, 1920 // k)
+    crop_h = src_h * (GRID_CROP_H if grid else TILE_CROP_H[k])
+    crop_w = min(src_w * (0.5 - 2 * GRID_INSET) if grid else src_w, crop_h * TILE_ASPECT[k])
+    if crop_h <= 0 or crop_w <= 0:
+        return float("inf")
+    return max(tile_h / crop_h, tile_w / crop_w)
+
+
+def _sharp_enough(entry: Dict[str, Any], src_w: int, src_h: int) -> bool:
+    """Unknown source size counts as sharp (callers without a probe keep the old behaviour)."""
+    if not src_w or not src_h:
+        return True
+    return tile_upscale(len(entry["tiles"]), src_w, src_h, bool(entry.get("grid"))) <= MAX_TILE_UPSCALE
+
+
+def smart_tile_people(presence: Sequence[int], n_frames: int, duration: float) -> int:
+    """
+    Smart split: how many tiles a shot gets from how many people stay in it (``presence`` = frames each
+    tracked face was seen in). 1 person -> 0 (normal crop), 2-4 -> one tile each, 5+ or a flash of a shot
+    -> 0 (follow the speaker). Pure function.
+    """
+    if duration < SPLIT_MIN_SEC:
+        return 0
+    steady = sum(1 for n in presence if n >= SMART_PRESENCE * max(1, n_frames))
+    return steady if 2 <= steady <= SMART_MAX_TILES else 0
+
+
+def _shot_people(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Optional[float]]]]) -> List[Tuple[float, float]]:
+    """Median (cx, cy) of everyone who stays in a shot (seen in SMART_PRESENCE of its frames), left to right."""
+    tracks: List[Dict[str, Any]] = []
+    for _t, faces, _acts in samples:
+        _assign_tracks(tracks, faces)
+    n = max(1, len(samples))
+    out = []
+    for tr in tracks:
+        if tr["n"] >= SMART_PRESENCE * n:
+            cxs, cys = sorted(tr["cxs"]), sorted(tr["cys"])
+            out.append((cxs[len(cxs) // 2], cys[len(cys) // 2]))
+    return sorted(out)
+
+
+BRIDGE_TOL = 0.08           # a short shot joins a neighbour's tiles when its people sit within this of them
+
+
+def bridge_short_tiles(entries: Sequence[Dict[str, Any]], tol: float = BRIDGE_TOL) -> List[Dict[str, Any]]:
+    """
+    A shot too short to be split on its own (< SPLIT_MIN_SEC) between tile shots of the SAME people in the
+    same places (a cut the detector saw inside one camera angle) keeps the neighbour's tiles, so the layout
+    does not flash split -> one person -> split. Entries carry ``people`` (from ``_shot_people``) when they are
+    such a short shot. Pure function.
+    """
+    out = [dict(e) for e in entries]
+    for i, e in enumerate(out):
+        people = e.pop("people", None)
+        if not people or e.get("tiles"):
+            continue
+        for j in (i - 1, i + 1):
+            if not (0 <= j < len(out)) or not out[j].get("tiles"):
+                continue
+            tiles = out[j]["tiles"]
+            same = len(tiles) == len(people) and all(
+                any(abs(t["cx"] - x) <= tol and abs(t["cy"] - y) <= 2 * tol for x, y in people) for t in tiles)
+            if same:
+                for k in ("tiles", "split", "grid", "cx", "cy"):
+                    if out[j].get(k) is not None:
+                        e[k] = out[j][k]
+                e.pop("ease", None)
+                e["sig"] = e["emb"] = e["best"] = None
+                e["found"] = True
+                break
+    return out
+
+
 def _analyse_shot(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Optional[float]]]],
-                  a: float, b: float, allow_split: bool = False, force_tiles: int = 0) -> List[Dict[str, Any]]:
+                  a: float, b: float, allow_split: bool = False, force_tiles: int = 0,
+                  smart_split: bool = False, src_w: int = 0, src_h: int = 0) -> List[Dict[str, Any]]:
     """Sub-shots of [a, b) following the active speaker; one entry when there is a single person."""
     tracks: List[Dict[str, Any]] = []
     per_frame: List[Tuple[float, List[int], List[Optional[float]]]] = []
@@ -369,11 +486,21 @@ def _analyse_shot(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Opti
         # "2/3 speakers stacked" layouts: every person in the shot gets a tile, whoever is talking
         chosen = sorted(people, key=lambda i: -tracks[i]["n"])[:force_tiles]
         return [_tiles_entry(a, b, [centre(i) for i in chosen])]
+    if smart_split:
+        # one tile per person who stays in the shot (2 -> split, 3 -> three stacked, 4 -> 2x2 grid)
+        k = smart_tile_people([tracks[i]["n"] for i in people], n_frames, b - a)
+        if k:
+            chosen = sorted(people, key=lambda i: -tracks[i]["n"])[:k]
+            entry = _tiles_entry(a, b, [centre(i) for i in chosen])
+            if _sharp_enough(entry, src_w, src_h):
+                return [entry]
     if allow_split:
         # raw (2 s hold) decisions tell back-and-forth apart from one long answer
         quick = choose_speakers(window_scores, min_hold_windows=4)
         if wants_split(quick if any(x is not None for x in quick) else [], len(people), b - a):
-            return [_tiles_entry(a, b, [centre(i) for i in people[:2]])]
+            entry = _tiles_entry(a, b, [centre(i) for i in people[:2]])
+            if _sharp_enough(entry, src_w, src_h):
+                return [entry]
     if all(s is None for s in speakers):
         # nobody clearly talking: the most present person
         main = max(people, key=lambda i: tracks[i]["n"])
@@ -398,29 +525,78 @@ def _analyse_shot(samples: Sequence[Tuple[float, List[Dict[str, Any]], List[Opti
     return subs
 
 
+def _layout_key(rows: Sequence[Dict[str, Any]]) -> Tuple:
+    """What the camera shows: the usable faces' positions (quarter-width bins), or a wide shot of small faces."""
+    usable = _usable_faces(rows)
+    if usable:
+        return ("faces", tuple(sorted(int(min(3, max(0, f["cx"] * 4))) for f in usable)))
+    small = [r for r in rows if r.get("conf", 1) >= 0.6]
+    return ("wide", min(3, len(small)))
+
+
+def layout_change_cuts(samples: Sequence[Tuple[float, Tuple]], min_run: int = 3) -> List[float]:
+    """
+    Cut times where the face layout changes and stays changed (``min_run`` samples on both sides). Catches
+    camera switches the picture-difference detector misses (washed-out, low-contrast or re-encoded video).
+    Pure function: samples are (t, layout_key).
+    """
+    runs: List[List] = []                      # [key, t_first, count]
+    for t, key in samples:
+        if runs and runs[-1][0] == key:
+            runs[-1][2] += 1
+        else:
+            runs.append([key, t, 1])
+    # drop short flickers (a missed detection for one sample) by merging them into the previous run
+    stable: List[List] = []
+    for r in runs:
+        if r[2] < min_run and stable:
+            stable[-1][2] += r[2]
+            continue
+        if stable and stable[-1][0] == r[0]:
+            stable[-1][2] += r[2]
+            continue
+        stable.append(list(r))
+    return [round(max(0.0, r[1] - 0.2), 2) for r in stable[1:]]
+
+
+def _layout_samples(video_path: str, width: int, height: int, detector, fps: float = 2.0) -> List[Tuple[float, Tuple]]:
+    return [(t, _layout_key(_face_rows(frame, detector))) for t, frame in _iter_small_frames(video_path, width, height, fps)]
+
+
 def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 0.5,
                         fallback_cy: float = 0.35, allow_split: bool = False,
                         speakers_out: Optional[Dict[int, Dict[str, Any]]] = None,
-                        force_tiles: int = 0) -> List[Shot]:
+                        force_tiles: int = 0, smart_split: bool = False, render_height: int = 0) -> List[Shot]:
     """
     Framing timeline for ``video_path`` (clip-local seconds): one entry per camera shot, split further when
     a shot shows several people and the talking one changes (mouth-motion active speaker detection).
     Shots with no usable face inherit the nearest one (or ``fallback_cx``). Returns [] when the whole clip
     is one shot of one person, so callers keep their existing static framing.
+    ``smart_split`` gives every shot one tile per person in it (1 / 2 / 3 / 2x2) instead of following the speaker.
+    ``render_height``: height of the video the render will actually use, when ``video_path`` is only a small
+    analysis copy (the Studio preview's 360p clip) - the anti-blur check must judge the render, not the copy.
     """
     import cv2
 
     src_w, src_h, duration = _probe_size(video_path)
     if duration <= 1.0 or not src_w or not src_h:
         return []
-    shots = build_shots(detect_cuts(video_path, duration), duration)
-
     width = min(SAMPLE_WIDTH, src_w)
     height = int(round(src_h * width / src_w / 2.0)) * 2
     detector = _yunet(model_path)
+    cuts = detect_cuts(video_path, duration)
+    try:
+        # camera switches the picture detector missed: the face layout changes (3 small faces -> 1 big face)
+        extra = [c for c in layout_change_cuts(_layout_samples(video_path, width, height, detector))
+                 if all(abs(c - k) > 0.8 for k in cuts)]
+        cuts = sorted(cuts + extra)
+    except Exception:
+        pass
+    shots = build_shots(cuts, duration)
     recognizer = _sface(Path(model_path).parent)
 
     per_shot: List[List[Tuple[float, List[Dict[str, Any]], List[Optional[float]]]]] = [[] for _ in shots]
+    small_faces: List[List[Tuple[float, float]]] = [[] for _ in shots]   # wide shots: faces too small to "use"
     prev_gray, prev_shot = None, -1
     si = 0
     frame_no = 0
@@ -428,7 +604,10 @@ def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 
         while si < len(shots) - 1 and t >= shots[si][1]:
             si += 1
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = _usable_faces(_face_rows(frame, detector))
+        rows = _face_rows(frame, detector)
+        faces = _usable_faces(rows)
+        if not faces:
+            small_faces[si].extend((r["cx"], r["cy"]) for r in rows if r.get("conf", 1) >= 0.6 and r["w"] >= 0.015)
         if frame_no % SIG_EVERY == 0:
             hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
             for f in faces:
@@ -441,9 +620,26 @@ def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 
         per_shot[si].append((t, faces, acts))
         prev_gray, prev_shot = gray, si
 
+    quality_size = ((int(round(src_w * render_height / src_h)), render_height) if render_height > 0
+                    else (src_w, src_h))
     result: List[Dict[str, Any]] = []
-    for (a, b), samples in zip(shots, per_shot):
-        result.extend(_analyse_shot(samples, a, b, allow_split, force_tiles))
+    for (a, b), samples, small in zip(shots, per_shot, small_faces):
+        part = _analyse_shot(samples, a, b, allow_split, force_tiles, smart_split, *quality_size)
+        with_faces = sum(1 for _t, fs, _a in samples if fs)
+        wide = bool(small) and (all(not e.get("found") for e in part) or with_faces < 0.4 * max(1, len(samples)))
+        if wide and not any(e.get("tiles") or e.get("split") for e in part):
+            # a wide shot of small faces: aim at the people it shows instead of borrowing another shot's position
+            xs = sorted(x for x, _ in small)
+            ys = sorted(y for _, y in small)
+            for e in part:
+                e.update({"cx": xs[len(xs) // 2], "cy": ys[len(ys) // 2], "found": True})
+        if b - a < SPLIT_MIN_SEC and not any(e.get("tiles") for e in part):
+            people = _shot_people(samples)
+            if len(people) >= 2:
+                for e in part:
+                    e["people"] = people
+        result.extend(part)
+    result = bridge_short_tiles(result)
 
     _fill_missing(result, fallback_cx, fallback_cy)
     speaker_ids = cluster_identities([s.get("emb") for s in result], [s.get("sig") for s in result],
@@ -456,10 +652,51 @@ def detect_shot_framing(video_path: str, model_path: Path, fallback_cx: float = 
                            **({"ease": True} if s.get("ease") else {}),
                            **({"split": s["split"]} if s.get("split") else {}),
                            **({"tiles": s["tiles"]} if s.get("tiles") else {}),
+                           **({"grid": True} if s.get("grid") else {}),
                            **({"speaker": s["speaker"]} if s.get("speaker") is not None else {})} for s in result])
     if len(out) < 2 and not any(s.get("tiles") for s in out):
         return []
     return out[:MAX_SHOTS * 3]
+
+
+def apply_layout_overrides(shots: Sequence[Shot], overrides: Sequence[Dict[str, Any]]) -> List[Shot]:
+    """
+    The user's layout choice per shot (clip-local times, from the Studio): ``single`` shows one person (``cx``),
+    ``split`` stacks two people (``top`` / ``bottom`` x positions, or the pair seen elsewhere in the clip),
+    ``auto`` keeps the detection. A shot is changed when its middle falls inside an override's range.
+    Pure function.
+    """
+    if not overrides:
+        return [dict(s) for s in shots]
+    known_pair = next((s["split"] for s in shots if s.get("split")), None)
+    out: List[Shot] = []
+    for s in shots:
+        mid = (float(s["start"]) + float(s["end"])) / 2
+        ov = next((o for o in overrides if float(o.get("start", 0)) <= mid < float(o.get("end", 0))), None)
+        mode = str((ov or {}).get("mode") or "auto")
+        n = dict(s)
+        if mode == "single":
+            for k in ("split", "tiles", "grid"):
+                n.pop(k, None)
+            if ov.get("cx") is not None:
+                n["cx"] = round(max(0.0, min(1.0, float(ov["cx"]))), 3)
+            n.pop("ease", None)
+        elif mode == "split":
+            cy = float(s.get("cy", 0.35))
+            if ov.get("top") is not None and ov.get("bottom") is not None:
+                top, bottom = float(ov["top"]), float(ov["bottom"])
+            elif s.get("split"):
+                top, bottom = s["split"]["top"]["cx"], s["split"]["bottom"]["cx"]
+            elif known_pair:
+                top, bottom = known_pair["top"]["cx"], known_pair["bottom"]["cx"]
+            else:
+                out.append(n)
+                continue
+            e = _tiles_entry(float(s["start"]), float(s["end"]), [(top, cy), (bottom, cy)])
+            n.pop("grid", None)
+            n.update({"cx": round(e["cx"], 3), "split": e["split"], "tiles": e["tiles"]})
+        out.append(n)
+    return out
 
 
 def snap_positions(shots: Sequence[Shot], tol: float = 0.05) -> List[Shot]:
@@ -863,6 +1100,14 @@ def cluster_identities(embs: Sequence[Any], sigs: Sequence[Any], weights: Sequen
 
 TILE_CROP_H = {2: 0.72, 3: 0.52, 4: 0.6}   # source window height per tile (fraction of ih) for 2 / 3 / 4 people
 TILE_ASPECT = {2: 9 / 8, 3: 27 / 16, 4: 9 / 16}  # tile w/h on the canvas (1080x960, 1080x640, 540x960)
+GRID_INSET = 0.012          # video-call grid source: margin kept from each cell edge (call-app gaps / borders)
+GRID_CROP_H = 0.5 - 2 * GRID_INSET  # ...so a tile is cropped inside its own cell (just under half the height)
+
+
+def grid_stack(shots: Sequence[Shot]) -> bool:
+    """The 4-tile stack uses cell-bound crops when every 4-tile shot comes from a two-row grid source."""
+    four = [sh for sh in shots if len(sh.get("tiles") or []) == 4]
+    return bool(four) and all(sh.get("grid") for sh in four)
 
 
 def tile_crop_exprs(shots: Sequence[Shot], k: int, i: int) -> Tuple[Optional[str], Optional[str]]:

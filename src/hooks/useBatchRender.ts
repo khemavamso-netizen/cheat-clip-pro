@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { requestWakeLock, releaseWakeLock, isMobileDevice } from '../utils/deviceUtils';
 import { hasStoredCookies, getStoredCookies } from '../utils/cookieUtils';
 import { bannedList, getActivePreset, uploadPresetLogo } from '../utils/campaignPresets';
+import { getShotLayouts } from '../utils/shotLayouts';
+import { applyLayoutOverrides } from '../utils/framing';
 import { getSpeakerProfiles } from '../utils/speakerProfiles';
 import { getAiEngine } from '../services/providerSettings';
 import { sourceUrlFor } from '../utils/sourceUrl';
@@ -9,13 +11,13 @@ import { applyWordFixes, getWordFixes } from '../utils/wordFixes';
 import { buildCaptionChunksForClip, buildCaptionChunksFromWords, type CaptionChunk } from '../services/captionUtils';
 
 /** Asks the backend to locate the speaker in ONE clip file (multi-frame detection); null when unavailable. */
-async function fetchClipFaceBox(sourceUrl: string, facecamPosition: string, streamerPreset: string, autoSplit = true, withProfiles = false) {
+async function fetchClipFaceBox(sourceUrl: string, facecamPosition: string, streamerPreset: string, autoSplit = true, withProfiles = false, smartSplit = false) {
   if (!sourceUrl || sourceUrl.startsWith('blob:')) return null;
   try {
     const res = await fetch('/api/clip-face', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_url: sourceUrl, facecam_position: facecamPosition, streamer_preset: streamerPreset, auto_split: autoSplit, speaker_profiles: withProfiles ? getSpeakerProfiles() : undefined }),
+      body: JSON.stringify({ source_url: sourceUrl, facecam_position: facecamPosition, streamer_preset: streamerPreset, auto_split: autoSplit, smart_split: smartSplit, speaker_profiles: withProfiles ? getSpeakerProfiles() : undefined }),
     });
     if (!res.ok) return null;
     const box = await res.json();
@@ -79,7 +81,7 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.lyricsText || settings.censorProfanity || settings.translateCaptions) out.push('lyrics / censor / translation');
   if (settings.aiKeywords || settings.aiPunchZoom || settings.aiBroll || settings.aiSfx) out.push('AI effects');
   if (settings.renderMode === 'merged' && (settings.transitionWhoosh || settings.selectedClips?.some(c => (c as any).source_url))) out.push('highlight/compilation');
-  if (settings.progressBar || settings.loopEnding || settings.firstFrameCover || settings.blurBystanders || settings.endQuestion || Boolean(settings.outroVideoFile) || (settings.hookVideoMode && settings.hookVideoMode !== 'off') || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
+  if (settings.progressBar || settings.loopEnding || settings.firstFrameCover || settings.blurBystanders || settings.endQuestion || Boolean(settings.brandAccount) || Boolean(settings.outroVideoFile) || (settings.hookVideoMode && settings.hookVideoMode !== 'off') || settings.endTeaser || settings.seriesMode || settings.autoCover || settings.abVariants) out.push('finishing');
   const campaign = getActivePreset();
   if (campaign?.ctaText?.trim() || campaign?.logoDataUrl) out.push('campaign CTA/logo');
   return out;
@@ -594,9 +596,14 @@ export function useBatchRender({
           // Frame THIS clip on its own speaker (server multi-frame detection on the clip file), unless the
           // user set a manual crop. Falls back to the Studio preview's box.
           const clipIsOwnFile = !localFile && rawSourceUrl.includes('_raw');
-          const clipFaceBox = (settings.cropXPercent == null && clipIsOwnFile)
-            ? (await fetchClipFaceBox(rawSourceUrl, settings.facecamPosition || 'auto', settings.streamerPreset || 'none', settings.autoSplit !== false, Boolean(settings.speakerBadges))) ?? settings.faceBox
+          const detectedFaceBox = (settings.cropXPercent == null && clipIsOwnFile)
+            ? (await fetchClipFaceBox(rawSourceUrl, settings.facecamPosition || 'auto', settings.streamerPreset || 'none', settings.autoSplit !== false, Boolean(settings.speakerBadges), Boolean(settings.smartSplit))) ?? settings.faceBox
             : settings.faceBox;
+          // the user's per-shot layout choices (Studio → Layout), applied like the server render does
+          const clipLayouts = getShotLayouts(result.video_id || '', clip.start_time, clip.end_time);
+          const clipFaceBox = detectedFaceBox?.shots?.length && clipLayouts.length
+            ? { ...detectedFaceBox, shots: applyLayoutOverrides(detectedFaceBox.shots, clipLayouts) }
+            : detectedFaceBox;
 
           // Step 3: Render in client browser via GPU Hardware Encoder (WebCodecs) or WASM
           let blob: Blob;
@@ -867,7 +874,11 @@ export function useBatchRender({
           video_url: sourceUrlFor(result),
           video_id: result.video_id,
           source_title: result.title || undefined,
-          clips: settings.selectedClips,
+          // the user's per-shot layout choices (Studio → Layout) travel with each clip
+          clips: settings.selectedClips.map((c) => {
+            const sl = getShotLayouts(result?.video_id || '', c.start_time, c.end_time);
+            return sl.length ? { ...c, shot_layouts: sl } : c;
+          }),
           cookies: userCookies || undefined,
           settings: {
             aspect_ratio: settings.aspectRatio,
@@ -886,6 +897,7 @@ export function useBatchRender({
             cold_open_seconds: settings.coldOpenSeconds ?? 2.5,
             smart_trim: settings.smartTrim !== false,
             auto_split: settings.autoSplit !== false,
+            smart_split: Boolean(settings.smartSplit),
             speaker_colors: settings.speakerColors !== false,
             speaker_badges: Boolean(settings.speakerBadges),
             gameplay_cams_top: settings.gameplayCamsTop !== false,
@@ -907,6 +919,8 @@ export function useBatchRender({
             outro_video_project: settings.outroVideoProject && settings.outroVideoFile ? settings.outroVideoProject : undefined,
             outro_video_file: settings.outroVideoProject && settings.outroVideoFile ? settings.outroVideoFile : undefined,
             hook_max_pct: getActivePreset()?.hookMaxPct ?? undefined,
+            narrative_seconds: settings.narrativeSeconds || 0,
+            brand_account: settings.brandAccount || undefined,
             banned_phrases: bannedList(getActivePreset()),
             first_frame_cover: Boolean(settings.firstFrameCover),
             lyrics_text: settings.lyricsText || null,

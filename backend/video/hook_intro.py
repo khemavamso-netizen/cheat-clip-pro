@@ -67,6 +67,77 @@ def append_hook_to_ass(ass_path: str, text: str, seconds: float = 2.5, font_name
     return True
 
 
+PEAK_MAX_LEN = 6.0           # a cold open on the peak line (+ its laugh) never runs longer than this
+REACTION_FOLLOW_SEC = 2.5    # a reaction this soon after the peak line belongs to it (the laugh after a joke)
+REACTION_MIN_STRENGTH = 2.8  # a loud burst must be this many times the clip's typical loudness
+LAUGH_WORD_STRENGTH = 3.5    # "wkwk", "hahaha", "[tertawa]" in the words count as a strong reaction
+
+
+def pick_reaction_hook(
+    words: Sequence[Dict[str, Any]],
+    bursts: Sequence[Tuple[float, float]],
+    clip_duration: float,
+    seconds: float = 2.5,
+    keep_segments: Optional[Sequence[Segment]] = None,
+) -> Optional[float]:
+    """
+    Cold open on the clip's biggest reaction (laughter, shouting, a loud burst) when the AI hook is
+    already at the start: returns a clip-local ``hook_local`` for :func:`plan_cold_open`, or None.
+    The cold open starts on the line just before the reaction (the setup), so it shows the cause AND the
+    reaction. ``bursts`` = (clip-local time, strength) from ``reactions.loud_bursts`` on the clip's audio.
+    Pure function.
+    """
+    from backend.video.reactions import LAUGH_RE
+
+    dur = float(clip_duration)
+    seconds = max(1.5, min(4.0, float(seconds)))
+    cands = [(float(t), float(s)) for t, s in bursts or [] if float(s) >= REACTION_MIN_STRENGTH]
+    for w in words or []:
+        if LAUGH_RE.search(str(w.get("word", w.get("text")) or "")):
+            cands.append((float(w.get("start", 0.0)), LAUGH_WORD_STRENGTH))
+    lead = min(1.5, seconds * 0.6)          # how much of the setup comes before the reaction
+    starts = sorted(float(w.get("start", 0.0)) for w in words or [])
+    for t, _s in sorted(cands, key=lambda c: -c[1]):
+        want = t - lead
+        # begin on a word: the last word start at or before `want` (within 1.5 s), else `want` itself
+        near = [st for st in starts if want - 1.5 <= st <= want + 0.2]
+        start = near[-1] if near else want
+        if start < MIN_COLD_OPEN_OFFSET or start > dur - MIN_COLD_OPEN_LEN - 0.5:
+            continue
+        if keep_segments and not any(a <= start and t <= b for a, b in keep_segments):
+            continue                          # the reaction was cut away (pauses, text cuts, smart trim)
+        return round(start + 0.15, 3)         # plan_cold_open starts 0.15 s before hook_local
+    return None
+
+
+def peak_window(
+    words: Sequence[Dict[str, Any]],
+    phrase: str,
+    bursts: Sequence[Tuple[float, float]] = (),
+    seconds: float = 2.5,
+) -> Optional[Segment]:
+    """
+    Clip-local (start, end) of the clip's peak line - the AI's punchline: the joke, the reveal, the best
+    insight - found word-for-word in ``words``. The window runs from the line's first word to its last, at
+    least ``seconds`` long, and on to the laugh / shout right after it when there is one, up to PEAK_MAX_LEN.
+    Pure function.
+    """
+    from backend.video.moments import match_phrase
+
+    hit = match_phrase(words, phrase or "")
+    if hit is None:
+        return None
+    first, last = hit
+    start = float(words[first].get("start", 0.0))
+    end = float(words[last].get("end", start))
+    seconds = max(1.5, min(4.0, float(seconds)))
+    end = max(end, start + seconds)
+    after = [float(t) for t, s in bursts or [] if float(s) >= REACTION_MIN_STRENGTH and end - 1.0 <= float(t) <= end + REACTION_FOLLOW_SEC]
+    if after:
+        end = max(end, min(after) + 1.2)   # keep the start of the laugh
+    return round(start, 3), round(min(end, start + PEAK_MAX_LEN), 3)
+
+
 def plan_cold_open(
     words: Sequence[Dict[str, Any]],
     clip_duration: float,
@@ -74,11 +145,14 @@ def plan_cold_open(
     seconds: float = 2.5,
     base_segments: Optional[Sequence[Segment]] = None,
     drop_fillers: bool = False,
+    end_local: Optional[float] = None,
 ) -> Optional[Tuple[List[Segment], List[Dict[str, Any]], float]]:
     """
     Returns (segments, words_on_new_timeline, new_duration) with the hook moment prepended, or None when
     a cold open makes no sense (no hook, hook already at the start, clip too short).
     ``words`` / ``hook_local`` are clip-local (original timeline); ``base_segments`` are jump-cut keeps.
+    ``end_local`` ends the cold open there (a peak line + its laugh, see :func:`peak_window`) instead of after
+    ``seconds``.
     """
     from backend.video.edit_pipeline import remap_words, segments_duration
 
@@ -93,7 +167,9 @@ def plan_cold_open(
     # Start a hair before the hook line, and end on a word boundary when one is close
     hs = max(0.0, hook_local - 0.15)
     he = min(dur, hs + seconds)
-    for w in words or []:
+    if end_local is not None:
+        he = min(dur, max(hs + 1.5, min(float(end_local) + 0.08, hs + PEAK_MAX_LEN)))
+    for w in ([] if end_local is not None else words or []):
         we = float(w.get("end", 0.0))
         if he - 0.4 <= we <= he + 0.6:
             he = min(dur, we + 0.08)

@@ -165,3 +165,98 @@ class TestFourGrid(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLayoutOverrides(unittest.TestCase):
+    def test_single_split_and_auto(self):
+        from backend.video.shot_framing import apply_layout_overrides
+        shots = [
+            {"start": 0, "end": 5, "cx": 0.53, "cy": 0.36, "split": {"top": {"cx": 0.32, "cy": 0.36}, "bottom": {"cx": 0.74, "cy": 0.36}},
+             "tiles": [{"cx": 0.32, "cy": 0.36}, {"cx": 0.74, "cy": 0.36}]},
+            {"start": 5, "end": 9, "cx": 0.57, "cy": 0.38},
+            {"start": 9, "end": 12, "cx": 0.32, "cy": 0.4},
+        ]
+        out = apply_layout_overrides(shots, [{"start": 0, "end": 5, "mode": "single", "cx": 0.74},
+                                             {"start": 9, "end": 12, "mode": "split"}])
+        self.assertNotIn("split", out[0])
+        self.assertEqual(out[0]["cx"], 0.74)
+        self.assertEqual(out[1], shots[1])
+        self.assertEqual(out[2]["split"]["top"]["cx"], 0.32)
+        self.assertEqual(out[2]["split"]["bottom"]["cx"], 0.74)
+
+    def test_layout_change_cuts(self):
+        from backend.video.shot_framing import layout_change_cuts
+        wide = ("wide", 3)
+        host = ("faces", (2,))
+        samples = [(i * 0.5, wide) for i in range(6)] + [(3 + i * 0.5, host) for i in range(8)] + [(7.0, wide)] + [(7.5 + i * 0.5, host) for i in range(4)]
+        self.assertEqual(layout_change_cuts(samples), [2.8])
+
+    def test_smart_tile_count_follows_head_count(self):
+        from backend.video.shot_framing import smart_tile_people
+        self.assertEqual(smart_tile_people([40], 40, 6.0), 0)               # 1 person: normal crop
+        self.assertEqual(smart_tile_people([40, 38], 40, 6.0), 2)
+        self.assertEqual(smart_tile_people([40, 39, 36], 40, 6.0), 3)
+        self.assertEqual(smart_tile_people([40, 40, 40, 40], 40, 6.0), 4)
+        self.assertEqual(smart_tile_people([40] * 5, 40, 6.0), 0)           # crowd: follow the speaker
+        self.assertEqual(smart_tile_people([40, 10], 40, 6.0), 0)           # someone walking through
+        self.assertEqual(smart_tile_people([40, 40], 40, 1.2), 0)           # shot too short to split
+
+    def _faces(self, positions):
+        return [{"cx": x, "cy": y, "w": 0.1, "h": 0.15, "conf": 0.9} for x, y in positions]
+
+    def test_smart_split_shot_gets_one_tile_per_person(self):
+        from backend.video.shot_framing import _analyse_shot
+        three = [(0.2, 0.4), (0.5, 0.4), (0.8, 0.4)]
+        samples = [(i * 0.1, self._faces(three), [None] * 3) for i in range(60)]
+        out = _analyse_shot(samples, 0.0, 6.0, smart_split=True)
+        self.assertEqual(len(out), 1)
+        self.assertEqual([t["cx"] for t in out[0]["tiles"]], [0.2, 0.5, 0.8])
+        single = [(i * 0.1, self._faces([(0.4, 0.4)]), [None]) for i in range(60)]
+        self.assertNotIn("tiles", _analyse_shot(single, 0.0, 6.0, smart_split=True)[0])
+
+    def test_smart_split_video_call_grid_keeps_reading_order(self):
+        from backend.video.shot_framing import _analyse_shot
+        grid = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+        samples = [(i * 0.1, self._faces(grid), [None] * 4) for i in range(60)]
+        out = _analyse_shot(samples, 0.0, 6.0, smart_split=True)
+        self.assertEqual([(t["cx"], t["cy"]) for t in out[0]["tiles"]], grid)
+
+    def test_tile_upscale_guard(self):
+        from backend.video.shot_framing import MAX_TILE_UPSCALE, tile_upscale
+        self.assertLess(tile_upscale(2, 1920, 1080), MAX_TILE_UPSCALE)
+        self.assertLess(tile_upscale(4, 1920, 1080, grid=True), MAX_TILE_UPSCALE)
+        self.assertGreater(tile_upscale(4, 1280, 720, grid=True), MAX_TILE_UPSCALE)
+        self.assertGreater(tile_upscale(2, 854, 480), MAX_TILE_UPSCALE)
+
+    def test_blurry_source_follows_speaker_instead_of_tiles(self):
+        from backend.video.shot_framing import _analyse_shot
+        grid = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+        samples = [(i * 0.1, self._faces(grid), [None] * 4) for i in range(60)]
+        sharp = _analyse_shot(samples, 0.0, 6.0, smart_split=True, src_w=1920, src_h=1080)
+        self.assertTrue(sharp[0].get("grid"))
+        soft = _analyse_shot(samples, 0.0, 6.0, smart_split=True, src_w=1280, src_h=720)
+        self.assertNotIn("tiles", soft[0])
+
+    def test_grid_tiles_are_cropped_inside_their_cell(self):
+        from backend.video_engine import build_ffmpeg_filtergraph
+        grid = [{"cx": x, "cy": y} for x, y in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]]
+        shots = [{"start": 0, "end": 3, "cx": 0.5, "cy": 0.4}, {"start": 3, "end": 8, "cx": 0.5, "cy": 0.5, "tiles": grid, "grid": True}]
+        fg, _ = build_ffmpeg_filtergraph(aspect_ratio="9:16", background_style="black", face_box={"cx": 0.5, "shots": shots})
+        self.assertIn("crop='min(iw*0.476,", fg)
+        self.assertIn("xstack=inputs=4", fg)
+        shots[1].pop("grid")
+        fg, _ = build_ffmpeg_filtergraph(aspect_ratio="9:16", background_style="black", face_box={"cx": 0.5, "shots": shots})
+        self.assertNotIn("iw*0.476", fg)
+
+    def test_short_shot_between_splits_keeps_the_split(self):
+        from backend.video.shot_framing import bridge_short_tiles
+        tiles = [{"cx": 0.3, "cy": 0.4}, {"cx": 0.76, "cy": 0.4}]
+        split = {"start": 0, "end": 5, "cx": 0.53, "cy": 0.4, "tiles": tiles, "split": {"top": tiles[0], "bottom": tiles[1]}}
+        short = {"start": 5, "end": 6.4, "cx": 0.33, "cy": 0.4, "people": [(0.33, 0.41), (0.75, 0.4)]}
+        after = {**split, "start": 6.4, "end": 12}
+        out = bridge_short_tiles([split, short, after])
+        self.assertEqual(out[1]["tiles"], tiles)
+        self.assertNotIn("people", out[1])
+        # a different camera (one close-up face somewhere else) stays a single crop
+        other = {"start": 5, "end": 6.4, "cx": 0.5, "cy": 0.4, "people": [(0.5, 0.4), (0.9, 0.4)]}
+        self.assertNotIn("tiles", bridge_short_tiles([split, other, after])[1])

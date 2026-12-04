@@ -165,3 +165,4 @@ backend/broll_library/
 # Watched channels (local list)
 backend/data/
 backend/hook_library/
+exports-draft/
