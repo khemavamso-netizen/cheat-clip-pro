@@ -227,8 +227,11 @@ async def analyze_with_openrouter(
     api_key: str,
     model_name: str,
     prompt: str,
-    timeout: float = 120.0
-) -> VideoAnalysis:
+    timeout: float = 120.0,
+    system: Optional[str] = None,
+    return_raw: bool = False,
+    max_tokens: Optional[int] = None,
+):
     """
     Executes a structured JSON video analysis request against OpenRouter.
     """
@@ -251,6 +254,8 @@ async def analyze_with_openrouter(
         '  "clips": [\n'
         "    {\n"
         '      "title": "Snappy title under 8 words attributing speaker",\n'
+        '      "start_line": 12,\n'
+        '      "end_line": 19,\n'
         '      "start_time": 10.0,\n'
         '      "end_time": 45.0,\n'
         '      "hook_time": 12.0,\n'
@@ -259,6 +264,10 @@ async def analyze_with_openrouter(
         '      "title_suggestion": "Alternative viral hook title",\n'
         '      "caption_suggestion": "Social media post caption",\n'
         '      "hashtag_suggestion": "#hashtag1 #hashtag2",\n'
+        '      "standalone": true,\n'
+        '      "story_complete": true,\n'
+        '      "hook_opening": "Why the first 3 seconds hook viewers",\n'
+        '      "payoff_closing": "How the clip lands",\n'
         '      "hook_type": "outcome_first | expert_explainer | contrarian | specific_number | imperative | other",\n'
         '      "clip_format": "hot_take | reaction_moment | micro_lesson | story_moment | highlight | montage",\n'
         '      "segments": [{"start": 0.0, "end": 0.0}]  (ONLY for montage clips; otherwise omit)\n'
@@ -270,12 +279,14 @@ async def analyze_with_openrouter(
     payload = {
         "model": model_name,
         "messages": [
-            {"role": "system", "content": system_instruction},
+            {"role": "system", "content": system or system_instruction},
             {"role": "user", "content": prompt}
         ],
         "response_format": {"type": "json_object"},
         "temperature": 0.2
     }
+    if max_tokens:
+        payload["max_tokens"] = max_tokens
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(OPENROUTER_API_URL, headers=headers, json=payload)
@@ -315,5 +326,8 @@ async def analyze_with_openrouter(
                 else:
                     raise ValueError(f"Could not parse valid JSON from OpenRouter output: {content[:200]}...")
 
+        # return_raw=True returns the JSON object for non-analysis passes (ranking, polishing).
+        if return_raw:
+            return parsed_dict
         # Coerce and validate through VideoAnalysis model
         return VideoAnalysis.model_validate(parsed_dict)

@@ -168,6 +168,8 @@ export interface RenderSettings {
   cropXPercent?: number;
   subtitleYPercent?: number;
   subtitleOffsetSeconds?: number;
+  /** Word timings for subtitles: Whisper per clip (default) or the video's captions (faster). */
+  subtitleSource?: 'whisper' | 'captions';
   subtitlePositionMode?: SubtitlePositionMode;
   subtitleCenterYPercent?: number;
   /** Keeps titles / captions out of the TikTok / Reels / Shorts UI bands (vertical margins only). */

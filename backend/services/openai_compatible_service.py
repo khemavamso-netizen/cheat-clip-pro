@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -27,6 +27,8 @@ SYSTEM_INSTRUCTION = (
     '  "clips": [\n'
     "    {\n"
     '      "title": "Snappy title under 8 words attributing speaker",\n'
+    '      "start_line": 12,\n'
+    '      "end_line": 19,\n'
     '      "start_time": 10.0,\n'
     '      "end_time": 45.0,\n'
     '      "hook_time": 12.0,\n'
@@ -35,9 +37,13 @@ SYSTEM_INSTRUCTION = (
     '      "title_suggestion": "Alternative viral hook title",\n'
     '      "caption_suggestion": "Social media post caption",\n'
     '      "hashtag_suggestion": "#hashtag1 #hashtag2",\n'
+    '      "standalone": true,\n'
+    '      "story_complete": true,\n'
+    '      "hook_opening": "Why the first 3 seconds hook viewers",\n'
+    '      "payoff_closing": "How the clip lands",\n'
     '      "hook_type": "outcome_first | expert_explainer | contrarian | specific_number | imperative | other",\n'
     '      "clip_format": "hot_take | reaction_moment | micro_lesson | story_moment | highlight | montage",\n'
-        '      "segments": [{"start": 0.0, "end": 0.0}]  (ONLY for montage clips; otherwise omit)\n'
+    '      "segments": [{"start": 0.0, "end": 0.0}]  (ONLY for montage clips; otherwise omit)\n'
     "    }\n"
     "  ]\n"
     "}"
@@ -228,7 +234,10 @@ async def analyze_with_openai_compatible(
     model_name: str,
     prompt: str,
     timeout: float = 120.0,
-) -> VideoAnalysis:
+    system: Optional[str] = None,
+    return_raw: bool = False,
+    max_tokens: Optional[int] = None,
+):
     """Executes a structured JSON video analysis request against a custom
     OpenAI-compatible endpoint using the standard /chat/completions contract.
 
@@ -251,12 +260,14 @@ async def analyze_with_openai_compatible(
     payload = {
         "model": selected_model,
         "messages": [
-            {"role": "system", "content": SYSTEM_INSTRUCTION},
+            {"role": "system", "content": system or SYSTEM_INSTRUCTION},
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.2,
         "stream": True,
     }
+    if max_tokens:
+        payload["max_tokens"] = max_tokens
 
     content_parts: List[str] = []
 
@@ -318,7 +329,8 @@ async def analyze_with_openai_compatible(
         raise ValueError("OpenAI-compatible endpoint returned empty message content.")
 
     parsed_dict = _extract_json_object(content)
-    return VideoAnalysis.model_validate(parsed_dict)
+    # return_raw=True returns the JSON object for non-analysis passes (ranking, polishing).
+    return parsed_dict if return_raw else VideoAnalysis.model_validate(parsed_dict)
 
 
 async def fetch_custom_models(

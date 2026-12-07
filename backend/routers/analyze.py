@@ -48,6 +48,9 @@ from backend.services.openai_compatible_service import (
     test_custom_model,
 )
 from backend.security import mask_sensitive_text
+from backend.services import gemini_quota
+from backend.services.clip_passes import apply_polish, apply_rank, build_polish_prompt, build_rank_prompt
+from backend.services.llm_json import call_llm_json
 from backend.services.social_service import PLATFORM_LABEL, detect_social_platform, download_social_video
 from backend.services.llm_providers_service import (
     CLI_TOOLS,
@@ -57,6 +60,11 @@ from backend.services.llm_providers_service import (
     detect_ninerouter_key,
     ninerouter_status,
     test_cli_tool,
+)
+from backend.services.clip_boundaries import (
+    apply_boundary_guards,
+    order_by_quality,
+    parse_compacted_lines,
 )
 from backend.services.gdrive_service import (
     download_google_drive_video,
@@ -128,6 +136,37 @@ def normalize_clip_segments(raw, start: float, end: float) -> list:
     return clean if len(clean) >= 2 else []
 
 
+def _as_bool(value, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("false", "no", "0"):
+            return False
+        if low in ("true", "yes", "1"):
+            return True
+    return default
+
+
+def _as_line_number(value) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return -1
+
+
+def _clip_quality_fields(get) -> dict:
+    """Line numbers and quality judgements the AI returns with each clip."""
+    return {
+        "start_line": _as_line_number(get("start_line", -1)),
+        "end_line": _as_line_number(get("end_line", -1)),
+        "standalone": _as_bool(get("standalone", True)),
+        "story_complete": _as_bool(get("story_complete", True)),
+        "hook_opening": str(get("hook_opening", "") or ""),
+        "payoff_closing": str(get("payoff_closing", "") or ""),
+    }
+
+
 def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
     raw_clips = data.get("clips") or []
     formatted_clips = []
@@ -149,6 +188,7 @@ def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
             "hook_type": normalize_clip_label(c.get('hook_type'), HOOK_TYPES),
             "clip_format": normalize_clip_label(c.get('clip_format'), CLIP_FORMATS),
             "segments": c.get('segments') if isinstance(c.get('segments'), list) else [],
+            **_clip_quality_fields(c.get),
         })
     return {
         "summary": str(data.get("summary", "") or ""),
@@ -224,8 +264,16 @@ def parse_lenient_json_analysis(raw_text: str, channel: str = "", lang_code: str
                 hook_type_m = re.search(r'"hook_type"\s*:\s*"([^"]*)"', block)
                 clip_fmt_m = re.search(r'"clip_format"\s*:\s*"([^"]*)"', block)
                 quotes_m = re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', block)
+                sline_m = re.search(r'"start_line"\s*:\s*(\d+)', block)
+                eline_m = re.search(r'"end_line"\s*:\s*(\d+)', block)
+                standalone_m = re.search(r'"standalone"\s*:\s*(true|false)', block)
+                complete_m = re.search(r'"story_complete"\s*:\s*(true|false)', block)
 
                 clip_obj = {
+                    "start_line": int(sline_m.group(1)) if sline_m else -1,
+                    "end_line": int(eline_m.group(1)) if eline_m else -1,
+                    "standalone": standalone_m.group(1) != "false" if standalone_m else True,
+                    "story_complete": complete_m.group(1) != "false" if complete_m else True,
                     "title": title_m.group(1) if title_m else "",
                     "start_time": float(start_m.group(1)) if start_m else 0.0,
                     "end_time": float(end_m.group(1)) if end_m else 0.0,
@@ -1739,7 +1787,10 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             if len(transcript_dump) > MAX_LINES:
                 transcript_dump = transcript_dump[:MAX_LINES]
 
-        transcript_text = "\n".join(transcript_dump)
+        # Every transcript line gets a number (#N) so the AI can pick clips by line
+        # instead of inventing timestamps; the guards below map numbers back to times.
+        prompt_lines = parse_compacted_lines(transcript_dump)
+        transcript_text = "\n".join(f"#{i} {line_str}" for i, line_str in enumerate(transcript_dump))
 
         # Laughter / applause / outbursts / loud bursts: a hint for which moments landed with the audience
         reactions_instruction = ""
@@ -1880,8 +1931,14 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             f"   - If the speaker's name is not explicitly stated, use their role or descriptive title (e.g. 'Host Reacts...', 'CEO Reveals...', 'Expert Explains...', 'Guest Breaks Down...' / in Indonesian: 'Host Menjelaskan...', 'Pakar Membongkar...').\n"
             f"   - Or use objective, curiosity-driven framing (e.g. 'The Real Truth About...', 'How To Master...', 'Why Most People Fail At...', 'The Harsh Reality of...' / in Indonesian: 'Fakta Sebenarnya Tentang...', 'Cara Menguasai...').\n"
             f"4. Keep titles snappy, viral, engaging, and under 8 words.\n\n"
-            f"Transcript (start|end[|interest] text):\n---\n{transcript_text}\n---\n\n"
-            f"Rules: use exact seconds from transcript; clips must start/end at sentence boundaries; do not overlap.\n"
+            f"CLIP BOUNDARY & QUALITY RULES:\n"
+            f"1. Every transcript line starts with its line number (#N). Choose each clip by line numbers: `start_line` is the line where the hook opens, `end_line` is the line where the payoff finishes. Then copy `start_time` from the start of line `start_line` and `end_time` from the end of line `end_line`. Never invent a time that is not in the transcript.\n"
+            f"2. OPENING: never start mid-thought, on a connector ('tapi', 'karena', 'jadi', 'terus', 'but', 'because', 'so'), or with a reference that needs earlier context ('seperti tadi', 'as I said').\n"
+            f"3. ENDING: end only after the final explanation, answer, reaction, or punchline has finished. Never end on a question that is answered in the next lines, on a short filler line ('Oke.', 'Jadi gini.', 'So.'), or right before a 'tapi/karena/makanya/but/because' continuation.\n"
+            f"4. NO BORING INTROS: never pick channel greetings or intros in the first 0:45 ('welcome back', 'halo semuanya', 'hari ini kita bahas', subscribe reminders) unless an explosive hook happens right there.\n"
+            f"5. Judge each clip honestly: set `standalone` to false if a stranger needs earlier parts of the video to follow it, and `story_complete` to false if it stops before the payoff. Fill `hook_opening` (why the first 3 seconds hook) and `payoff_closing` (how it lands).\n\n"
+            f"Transcript (#line start|end[|interest] text):\n---\n{transcript_text}\n---\n\n"
+            f"Rules: pick clips by line number (#N) and copy their exact seconds; clips must start/end at sentence boundaries; do not overlap.\n"
             f"Return clips sorted by virality_score desc."
         )
 
@@ -1917,6 +1974,9 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
         encountered_quota_error = None
         analysis_data = None
         successful_model = None
+        gemini_client = None
+        gemini_models_tried: List[str] = []
+        ai_produced_clips = False
 
         if api_provider == "openrouter":
             req_open_model = (request.openrouter_model or request.model or "google/gemini-2.5-flash").strip()
@@ -2119,6 +2179,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 return
         else:
             client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
+            gemini_client = client
             
             # Discover all available Flash models for the user's API key
             discovered_flash = await asyncio.to_thread(get_flash_models_for_key, client)
@@ -2133,9 +2194,19 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                     models_to_try.append(km)
 
             models_to_try = models_to_try[:4]
+            # Skip models whose quota ran out recently (in this or an earlier analysis).
+            cooled = gemini_quota.available(models_to_try)
+            if cooled:
+                models_to_try = cooled
+            else:
+                logger.warning("Every Gemini model in the chain is cooling down after a quota error; trying anyway.")
+            gemini_models_tried = list(models_to_try)
             logger.info(f"Flash fallback chain prepared: {models_to_try}")
 
+            gemini_auth_failed = False
             for idx, model_name in enumerate(models_to_try):
+                if gemini_auth_failed:
+                    break
                 next_model_hint = models_to_try[idx + 1] if idx + 1 < len(models_to_try) else None
                 MAX_RETRIES = 2
                 MODEL_TIMEOUT_SEC = 120.0  # 120s best-practice timeout for comprehensive video analysis
@@ -2264,6 +2335,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                             "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
                                             "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
                                         "segments": getattr(c, 'segments', []) or [],
+                                        **_clip_quality_fields(lambda k, d, c=c: getattr(c, k, d)),
                                         }
                                         for c in raw_clips
                                     ]
@@ -2334,6 +2406,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                                                     "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
                                                     "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
                                         "segments": getattr(c, 'segments', []) or [],
+                                        **_clip_quality_fields(lambda k, d, c=c: getattr(c, k, d)),
                                                 }
                                                 for c in raw_clips
                                             ]
@@ -2351,6 +2424,13 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                         
                         if any(x in err_str for x in ('429', 'quota', 'resource exhausted', 'rate limit')):
                             encountered_quota_error = e
+                            if gemini_quota.is_quota_error(err_str):
+                                cooldown = gemini_quota.mark_exhausted(model_name, str(e))
+                                logger.warning(f"{model_name} out of quota; skipping it for {int(cooldown // 60)} min.")
+                            break
+                        if gemini_quota.is_auth_error(err_str):
+                            # A rejected key fails on every model; stop the chain.
+                            gemini_auth_failed = True
                             break
 
                         if any(x in err_str for x in ('404', 'not found', 'not supported', '401', '403', 'invalid')):
@@ -2364,7 +2444,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 if analysis_data is not None and response is not None:
                     break
                     
-                if next_model_hint is not None:
+                if next_model_hint is not None and not gemini_auth_failed:
                     err_summary = "timed out (504)" if any(x in str(last_error).lower() for x in ('504', 'deadline_exceeded', 'timeout')) else \
                                   "quota reached" if any(x in str(last_error).lower() for x in ('429', 'quota', 'rate limit')) else \
                                   "not available or deprecated" if "404" in str(last_error) else \
@@ -2434,6 +2514,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                         "status": 500
                     })
                 return
+
+        ai_produced_clips = len(analysis_data.get('clips', [])) > 0
 
         # Fallback clip synthesis if 0 clips were returned after all models
         if len(analysis_data.get('clips', [])) == 0 and enriched_transcript:
@@ -2506,6 +2588,75 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             "message": f"Found {clip_count} viral clip candidates ({lang_name}) with {successful_model or requested_model} — reconstructing transcripts..."
         })
         logger.info(f"Gemini analysis complete with {successful_model or requested_model}. Found {clip_count} clips in {lang_name}.")
+
+        # Map the AI's line numbers back to timestamps, nudge weak openings/endings,
+        # and put clips the AI judged incomplete (or that open on an intro) last.
+        boundary_grace = min(8.0, max_target_duration * 0.15)
+        analysis_data['clips'] = order_by_quality(apply_boundary_guards(
+            analysis_data.get('clips') or [],
+            prompt_lines,
+            min_duration=min_target_duration,
+            max_duration=max_target_duration + boundary_grace,
+            start_bound=start_bound,
+            end_bound=end_bound,
+        ))
+
+        # ── Follow-up passes: global ranking across the whole video, then boundary polish ──
+        collected_clips = analysis_data['clips']
+        llm_passes_enabled = os.getenv("CHEATCLIP_LLM_PASSES", "1").strip() != "0"
+        if llm_passes_enabled and ai_produced_clips and not encountered_quota_error and len(collected_clips) >= 2:
+            llm_kwargs = dict(
+                provider=api_provider,
+                gemini_client=gemini_client,
+                gemini_models=[str(successful_model)] + [m for m in gemini_models_tried if m != successful_model],
+                openrouter_key=openrouter_key,
+                openrouter_model=str(successful_model or ""),
+                custom_base_url=custom_base_url,
+                custom_api_key=custom_api_key,
+                custom_model=custom_model,
+                cli_tool=cli_tool,
+                cli_model=cli_model,
+            )
+            pass_limit = len(collected_clips) if is_auto_clip_count else min(len(collected_clips), max_clips)
+            min_keep = 1 if is_auto_clip_count else max(1, min(len(collected_clips), min_clips))
+
+            yield _sse({
+                "step": 4, "step_progress": 90, "overall_progress": 92,
+                "stage": "Global Editor Ranking",
+                "detail": f"Comparing {len(collected_clips)} candidates across the whole video...",
+                "model": successful_model,
+                "message": f"Ranking {len(collected_clips)} candidates across the whole video...",
+            })
+            rank_prompt = build_rank_prompt(
+                collected_clips, prompt_lines, pass_limit,
+                focus=(request.custom_prompt or "").strip(), language_name=lang_name,
+            )
+            rank_resp = await call_llm_json(rank_prompt, **llm_kwargs)
+            collected_clips = apply_rank(collected_clips, rank_resp, min_keep=min_keep)
+            if rank_resp is None:
+                logger.info("Global ranking pass skipped (no usable response).")
+
+            polish_targets = collected_clips[:pass_limit]
+            polish_prompt, allowed = build_polish_prompt(
+                polish_targets, prompt_lines, min_target_duration, max_target_duration + boundary_grace,
+            )
+            if allowed:
+                yield _sse({
+                    "step": 4, "step_progress": 94, "overall_progress": 94,
+                    "stage": "Boundary Polish",
+                    "detail": f"Checking the first and last line of {len(allowed)} clips...",
+                    "model": successful_model,
+                    "message": f"Polishing clip boundaries for {len(allowed)} clips...",
+                })
+                polish_resp = await call_llm_json(polish_prompt, **llm_kwargs)
+                polished = apply_polish(
+                    polish_targets, polish_resp, prompt_lines, allowed,
+                    min_target_duration, max_target_duration + boundary_grace,
+                )
+                collected_clips = polished + collected_clips[pass_limit:]
+                if any(c.get("global_rank") for c in collected_clips):
+                    collected_clips.sort(key=lambda c: (c.get("global_rank") is None, c.get("global_rank") or 0))
+            analysis_data['clips'] = collected_clips
 
         # Reconstruct clip transcripts from enriched_transcript
         final_clips = []
@@ -2585,7 +2736,10 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                 hashtag_suggestion=hashtag_sug,
                 hook_type=normalize_clip_label(raw_clip.get('hook_type'), HOOK_TYPES),
                 clip_format=normalize_clip_label(raw_clip.get('clip_format'), CLIP_FORMATS),
-                segments=normalize_clip_segments(raw_clip.get('segments'), start, end)
+                segments=normalize_clip_segments(raw_clip.get('segments'), start, end),
+                quality_flags=list(raw_clip.get('quality_flags') or []),
+                global_rank=raw_clip.get('global_rank'),
+                polished=bool(raw_clip.get('polished')),
             ))
 
         # Enforce max constraint of ~200 clips for auto clip count

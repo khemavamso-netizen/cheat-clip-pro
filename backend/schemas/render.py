@@ -32,6 +32,10 @@ class RenderSettingsModel(BaseModel):
     crop_x_percent: Optional[float] = None
     subtitle_y_percent: Optional[float] = None
     subtitle_offset_seconds: Optional[float] = 0.0
+    # "whisper": transcribe each clip for word timings (most accurate, slower).
+    # "captions": reuse word timings from the video's captions when available (fast),
+    # falling back to Whisper when the captions have none.
+    subtitle_source: Optional[str] = "whisper"
     subtitle_position_mode: Optional[str] = "bottom"
     subtitle_center_y_percent: Optional[float] = 50.0
     # Background Music

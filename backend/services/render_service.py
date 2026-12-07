@@ -22,7 +22,8 @@ from backend.config import (
     transcribe_clip_words,
 )
 from backend.schemas.render import RenderBatchRequest, RenderSettingsModel
-from backend.utils.text import is_twitch_url, extract_twitch_info, get_twitch_canonical_url, canonical_video_url
+from backend.services.caption_parser import words_for_range
+from backend.utils.text import is_twitch_url, extract_twitch_info, get_twitch_canonical_url, canonical_video_url, extract_video_id
 
 RENDER_BATCHES: Dict[str, Dict[str, Any]] = {}
 BATCH_REQUESTS: Dict[str, RenderBatchRequest] = {}
@@ -30,6 +31,46 @@ BATCH_REQUESTS: Dict[str, RenderBatchRequest] = {}
 _RENDER_SEMAPHORE = asyncio.Semaphore(1)
 
 ACTIVE_BATCH_PROCESSES: Dict[str, subprocess.Popen] = {}
+
+# video_id -> caption lines with per-word timings (json3). One fetch per video,
+# shared by every clip of a batch and later batches; [] means "none available".
+_CAPTION_WORD_LINES: Dict[str, List[Dict[str, Any]]] = {}
+_CAPTION_WORD_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
+async def caption_word_lines(
+    target_url: str,
+    cookies_content: Optional[str] = None,
+    language: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Caption lines that carry word timings, fetched from the video's json3 track.
+
+    Used when the render's subtitle source is "captions": the analysis
+    transcript has no word timings, so the json3 track is fetched once per video.
+    """
+    if is_twitch_url(target_url or ""):
+        return []
+    vid = extract_video_id(target_url or "")
+    if not vid:
+        return []
+    if vid in _CAPTION_WORD_LINES:
+        return _CAPTION_WORD_LINES[vid]
+    lock = _CAPTION_WORD_LOCKS.setdefault(vid, asyncio.Lock())
+    async with lock:
+        if vid not in _CAPTION_WORD_LINES:
+            lines: List[Dict[str, Any]] = []
+            try:
+                from backend.services.youtube_service import fetch_transcript_ytdlp
+                from backend.utils.proxy import get_proxy_url
+                fetched = await asyncio.to_thread(
+                    fetch_transcript_ytdlp, vid, get_proxy_url(), cookies_content, language
+                )
+                if fetched and any(line.get("words") for line in fetched):
+                    lines = fetched
+            except Exception as e:
+                logger.warning(f"Caption word timings unavailable for {vid}: {e}")
+            _CAPTION_WORD_LINES[vid] = lines
+    return _CAPTION_WORD_LINES[vid]
 ACTIVE_BATCH_TASKS: Dict[str, asyncio.Task] = {}
 CANCELLED_BATCH_IDS: set = set()
 
@@ -321,14 +362,25 @@ async def render_single_batch_clip(
         words = []
         if subtitles_active or want_cut or want_zoom or gap_segments or want_cold_open or want_smart_trim or want_moments:
             try:
-                words = await asyncio.to_thread(
-                    transcribe_clip_words,
-                    raw_path,
-                    transcript,
-                    start_t,
-                    end_t,
-                    target_lang
-                )
+                if (getattr(settings, "subtitle_source", None) or "whisper") == "captions":
+                    # Word timings from the video's captions, relative to start_t like Whisper's.
+                    words = words_for_range(transcript or [], start_t, end_t)
+                    if not words:
+                        clip_status["step_detail"] = "Mengambil timing kata dari caption YouTube..."
+                        word_lines = await caption_word_lines(target_url, cookies_content, target_lang)
+                        words = words_for_range(word_lines, start_t, end_t)
+                    if words:
+                        clip_status["step_detail"] = "Memakai timing kata dari caption video (tanpa Whisper)..."
+                        logger.info(f"Clip {idx}: {len(words)} caption word timings, Whisper skipped")
+                if not words:
+                    words = await asyncio.to_thread(
+                        transcribe_clip_words,
+                        raw_path,
+                        transcript,
+                        start_t,
+                        end_t,
+                        target_lang
+                    )
             except Exception as ex:
                 logger.warning(f"Word timing unavailable, skipping cuts/zoom: {ex}")
                 words = []

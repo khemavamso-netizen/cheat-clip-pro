@@ -15,6 +15,9 @@ class ViralClip(BaseModel):
     hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
     clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight, montage.")
     segments: List[Dict[str, float]] = Field(default_factory=list, description="Only for montage (gap) clips: 2-4 non-consecutive {start, end} ranges in absolute source seconds.")
+    quality_flags: List[str] = Field(default_factory=list, description="Boundary/quality warnings such as not_standalone, story_incomplete, intro_greeting")
+    global_rank: Optional[int] = Field(default=None, description="Position chosen by the whole-video ranking pass (1 = best); None when the pass did not run")
+    polished: bool = Field(default=False, description="True when the boundary-polish pass moved the clip's first or last line")
 
 class ViralClipGemini(BaseModel):
     title: str = Field(description="Catchy clip title, max 8 words, in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English is English, Indonesian is Indonesian, Spanish is Spanish). NEVER use first-person pronouns ('I', 'me', 'my', 'myself', 'aku', 'saya'). Attribute to the person speaking by name, host/guest title, or use third-person objective framing so it does not look like the user's opinion.")
@@ -29,6 +32,12 @@ class ViralClipGemini(BaseModel):
     hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
     clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight, montage.")
     segments: List[Dict[str, float]] = Field(default_factory=list, description="Only for montage (gap) clips: 2-4 non-consecutive {start, end} ranges in absolute source seconds.")
+    start_line: int = Field(default=-1, description="Number (#N) of the transcript line where the clip opens on its hook")
+    end_line: int = Field(default=-1, description="Number (#N) of the transcript line where the clip's payoff finishes (>= start_line)")
+    standalone: bool = Field(default=True, description="false if a stranger needs earlier parts of the video to understand the clip")
+    story_complete: bool = Field(default=True, description="false if the clip stops before its explanation, answer, or punchline finishes")
+    hook_opening: str = Field(default="", description="Short reason the first 3 seconds hook a scrolling viewer")
+    payoff_closing: str = Field(default="", description="Short description of how the clip lands or resolves")
 
 class VideoAnalysis(BaseModel):
     summary: str = Field(description="1-2 sentence video summary in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English stays English, Indonesian stays Indonesian, Spanish stays Spanish), followed by 2-4 relevant hashtags")
