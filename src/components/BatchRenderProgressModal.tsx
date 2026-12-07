@@ -82,7 +82,7 @@ export const BatchRenderProgressModal: React.FC<BatchRenderProgressModalProps> =
                 <span className={styles.itemText}>{clip.title}</span>
                 {clip.step_detail && (
                   <span style={{ fontSize: '0.66rem', color: '#ff7e5f', marginTop: '2px', display: 'block' }}>
-                    &gt;_ {clip.step_detail}
+                    {clip.step_detail}
                   </span>
                 )}
               </div>
@@ -121,7 +121,7 @@ export const BatchRenderProgressModal: React.FC<BatchRenderProgressModalProps> =
                 )}
                 {clip.status === 'cancelled' && (
                   <span className={`${styles.statusBadge} ${styles.badgeError}`} style={{ borderColor: '#ef4444', color: '#f87171' }}>
-                    {t.batchProgress.statusCancelled || '[x] Dibatalkan'}
+                    {t.batchProgress.statusCancelled || 'Dibatalkan'}
                   </span>
                 )}
                 {clip.status === 'error' && (

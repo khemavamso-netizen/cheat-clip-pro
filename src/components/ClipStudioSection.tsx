@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { 
   AlertTriangle, 
   RefreshCw, 
@@ -22,6 +22,22 @@ import { getStoredCookies, hasStoredCookies } from '../utils/cookieUtils';
 import { detectFaceClientSide } from '../utils/clientFaceDetector';
 import { isMobileDevice, isLocalEnvironment } from '../utils/deviceUtils';
 import { isWebCodecsGpuSupported } from '../services/webcodecsRenderer';
+import { isNewLayout, isFacecamPreset, LAYOUT_DEFAULT_POSITIONS } from '../utils/layoutPresets';
+import { SAFE_ZONE_OPTIONS } from '../utils/safeZones';
+import { HOOK_INTRO_STYLES, buildHookText, detectClipLanguage, type HookIntroStyle } from '../utils/hookIntro';
+import { applyLayoutOverrides, framingCxAt, framingShotAt, type FramingShot } from '../utils/framing';
+import { findProfileName, setProfileName, type DetectedSpeaker } from '../utils/speakerProfiles';
+import { fetchClipMoments, getCachedMoments, momentsKey, setMomentsBrollSource, type ClipMoments } from '../utils/aiMoments';
+import BrollLibraryPanel from './BrollLibraryPanel';
+import StylePresets from './StylePresets';
+import AlgoCheckPanel from './AlgoCheckPanel';
+import PostingCalendar from './PostingCalendar';
+import HookLibraryPanel from './HookLibraryPanel';
+import OutroPicker from './OutroPicker';
+import ShotLayoutEditor from './ShotLayoutEditor';
+import BrandPicker from './BrandPicker';
+import { toAlgoPlatform } from '../utils/platformAlgo';
+import { applyWordFixes, getWordFixes, removeWordFix, setWordFix } from '../utils/wordFixes';
 import type {
   ViralClip,
   RenderSettings,
@@ -31,6 +47,8 @@ import type {
   CaptionFont,
   TitlePosition,
   StreamerPreset,
+  SafeZoneOption,
+  AudioCleanupLevel,
   FacecamPosition,
   FontSizeOption,
   TextCaseOption,
@@ -43,7 +61,12 @@ import type {
   FontItem,
   TranscriptLine,
 } from '../types';
-import { getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from '../services/captionUtils';
+import { CAPTION_LEAD_SEC, getFontWeightForFamily, getFontFamilyWithFallback, wrapTitleSmart } from '../services/captionUtils';
+import { checkRenderAgainstCampaign, getActivePreset, POST_PLATFORM_IDS, type PostPlatformId } from '../utils/campaignPresets';
+import { markPosted } from '../utils/postTracker';
+import PostTracker from './PostTracker';
+import ShotFramePreview from './ShotFramePreview';
+import { getShotLayouts } from '../utils/shotLayouts';
 
 interface CaptionWord {
   text: string;
@@ -82,6 +105,10 @@ const CAPTION_STYLE_CONFIG: Record<CaptionStyle, { highlight: string; sample: [s
   electric_cyan: { highlight: '#00F0FF', sample: ['ELECTRIC', 'CYAN'] },
   golden_aura: { highlight: '#FFB800', sample: ['GOLDEN', 'MOMENT'] },
   clean_minimal: { highlight: '#38BDF8', sample: ['CLEAN', 'SUBTITLE'] },
+  dynamic_minimal: { highlight: '#FFFFFF', sample: ['DYNAMIC', 'MINIMAL'] },
+  pill_box: { highlight: '#FFE600', sample: ['PILL', 'BOX'] },
+  typewriter: { highlight: '#FFFFFF', sample: ['TYPE', 'WRITER'] },
+  quiet_lowercase: { highlight: '#FFF1B8', sample: ['quiet', 'lowercase'] },
   none: { highlight: '#FFFFFF', sample: ['', ''] },
 };
 
@@ -105,28 +132,37 @@ interface ClipStudioSectionProps {
   onOpenCookiesModal?: () => void;
   onBackToClips?: () => void;
   transcript?: TranscriptLine[];
+  /** Bumped by the one-click auto-finish: launch the render once the marked clips have arrived. */
+  autoLaunchToken?: number;
+  /** Safe zone the one-click render should use (set before launching). */
+  autoLaunchSafeZone?: SafeZoneOption;
+  /** Highlight reel / compilation: launch with these clips and mode instead of the marked ones. */
+  autoLaunchOverrides?: LaunchOverrides;
+  /** Remount the Studio so it re-reads the saved preferences (style presets). */
+  onRequestRemount?: () => void;
+  onAutoLaunchHandled?: () => void;
 }
 
 function getFriendlyErrorMessage(rawMsg: string): string {
   if (!rawMsg) return 'Rendering failed unexpectedly.';
   const lower = rawMsg.toLowerCase();
   if (lower.includes("moov atom not found")) {
-    return 'Download interrupted by internet lag ("moov atom not found"). The video stream was cut off before finishing. Click "[~] Retry" to re-download.';
+    return 'Download interrupted by internet lag ("moov atom not found"). The video stream was cut off before finishing. Click "Retry" to re-download.';
   }
   if (lower.includes("bot verification") || lower.includes("sign in") || lower.includes("confirm you're not a bot")) {
-    return 'YouTube requires cookies verification. Click the [*] Cookies Manager button in the top navbar to save your YouTube cookies.';
+    return 'YouTube requires cookies verification. Click the Cookies Manager button in the top navbar to save your YouTube cookies.';
   }
   if (lower.includes("rendering timed out") || (lower.includes("timed out") && lower.includes("rendering"))) {
-    return 'Video rendering timed out due to duration/complexity. Click "[~] Retry" or switch to Universal CPU encoder in Studio Settings.';
+    return 'Video rendering timed out due to duration/complexity. Click "Retry" or switch to Universal CPU encoder in Studio Settings.';
   }
   if (lower.includes("timed out") || lower.includes("timeout")) {
-    return 'Video download timed out due to slow/laggy internet connection. Click "[~] Retry" to try downloading again.';
+    return 'Video download timed out due to slow/laggy internet connection. Click "Retry" to try downloading again.';
   }
   if (lower.includes("hardware encoder") || (lower.includes("ffmpeg") && (lower.includes("nvenc") || lower.includes("amf") || lower.includes("qsv")))) {
     return 'GPU hardware encoder failed. Please switch Video Encoder to "Universal CPU (libx264)" in Studio Settings.';
   }
   if (lower.includes("no space left") || lower.includes("disk full") || lower.includes("out of disk")) {
-    return 'Disk storage is full. Please click "[x] Clear Temp" to free up storage space.';
+    return 'Disk storage is full. Please click "Clear Temp" to free up storage space.';
   }
   if (lower.includes("whisper") || lower.includes("transcribe")) {
     return 'Word transcription failed. Check your audio track or switch subtitle style to none.';
@@ -156,7 +192,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
         padding: '0.55rem 0.75rem',
         background: 'rgba(255, 30, 39, 0.12)',
         border: '1px solid #ff1e27',
-        borderRadius: 0,
+        borderRadius: 'var(--radius)',
         fontSize: '0.72rem',
         color: '#fca5a5',
         display: 'flex',
@@ -164,13 +200,13 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
         gap: '0.35rem',
         lineHeight: 1.4,
         wordBreak: 'break-word',
-        boxShadow: '0 0 10px rgba(255, 30, 39, 0.25)'
+        boxShadow: 'none'
       }}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.6rem' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.4rem' }}>
           <AlertTriangle size={15} color="#ff1e27" style={{ flexShrink: 0, marginTop: '1px' }} />
-          <span style={{ fontWeight: 700, color: '#fff' }}>{friendly}</span>
+          <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{friendly}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
           {onRetry && (
@@ -183,14 +219,14 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
               style={{
                 background: 'linear-gradient(135deg, #f59e0b, #d97706)',
                 border: '1px solid rgba(245, 158, 11, 0.6)',
-                borderRadius: 0,
+                borderRadius: 'var(--radius)',
                 color: '#ffffff',
                 fontSize: '0.65rem',
                 padding: '2px 8px',
                 cursor: 'pointer',
                 fontWeight: 700,
                 transition: 'all 0.2s ease',
-                boxShadow: '0 0 8px rgba(245, 158, 11, 0.35)',
+                boxShadow: 'none',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '0.25rem'
@@ -207,7 +243,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
             style={{
               background: copied ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.08)',
               border: `1px solid ${copied ? 'rgba(16, 185, 129, 0.4)' : 'rgba(255, 255, 255, 0.15)'}`,
-              borderRadius: 0,
+              borderRadius: 'var(--radius)',
               color: copied ? '#34d399' : '#e2e8f0',
               fontSize: '0.65rem',
               padding: '2px 7px',
@@ -227,7 +263,7 @@ const ClipRenderErrorBox: React.FC<{ errorMessage: string; t: any; onRetry?: () 
       </div>
 
       <details style={{ fontSize: '0.67rem', color: '#94a3b8', marginTop: '0.15rem' }}>
-        <summary style={{ cursor: 'pointer', color: '#cbd5e1', userSelect: 'none', fontWeight: 500 }}>
+        <summary style={{ cursor: 'pointer', color: 'var(--text-primary)', userSelect: 'none', fontWeight: 500 }}>
           {t.studio.errorDetails || 'Technical Log Details'}
         </summary>
         <pre
@@ -261,6 +297,58 @@ export interface StudioPreferences {
   manualCropX?: number;
   isManualCropX?: boolean;
   streamerPreset?: StreamerPreset;
+  safeZone?: SafeZoneOption;
+  removePauses?: boolean;
+  removeFillers?: boolean;
+  punchZoom?: boolean;
+  zoomStrength?: number;
+  audioCleanup?: AudioCleanupLevel;
+  hookIntroStyle?: HookIntroStyle;
+  hookIntroText?: string;
+  hookIntroSeconds?: number;
+  coldOpen?: boolean;
+  coldOpenSeconds?: number;
+  smartTrim?: boolean;
+  autoSplit?: boolean;
+  smartSplit?: boolean;
+  speakerColors?: boolean;
+  speakerBadges?: boolean;
+  speakerBadgeSide?: 'left' | 'right';
+  speakerBadgeY?: number;
+  gameplayCamsTop?: boolean;
+  censorProfanity?: boolean;
+  translateCaptions?: string;
+  normalizeLoudness?: boolean;
+  duckMusic?: boolean;
+  handleEnabled?: boolean;
+  handleText?: string;
+  handleSize?: number;
+  handleOpacity?: number;
+  handleX?: number;
+  handleY?: number;
+  progressBar?: boolean;
+  loopEnding?: boolean;
+  firstFrameCover?: boolean;
+  blurBystanders?: boolean;
+  endQuestion?: boolean;
+  hookVideoMode?: 'off' | 'random' | 'pick';
+  hookVideoProject?: string;
+  hookVideoFile?: string;
+  hookVideoMaxSec?: number;
+  outroVideoProject?: string;
+  outroVideoFile?: string;
+  narrativeSeconds?: number;
+  brandAccount?: string;
+  endTeaser?: boolean;
+  seriesMode?: boolean;
+  autoCover?: boolean;
+  abVariants?: boolean;
+  varyTemplates?: boolean;
+  brollSource?: 'library' | 'ai' | 'both';
+  aiKeywords?: boolean;
+  aiPunchZoom?: boolean;
+  aiBroll?: boolean;
+  aiSfx?: boolean;
   facecamPosition?: FacecamPosition;
   titlePosition?: TitlePosition;
   captionStyle?: CaptionStyle;
@@ -280,6 +368,7 @@ export interface StudioPreferences {
   titleXPercent?: number;
   subtitleYPercent?: number;
   subtitleOffsetSeconds?: number;
+  subtitleSource?: 'whisper' | 'captions';
   subtitleCenterYPercent?: number;
   isCustomTitleY?: boolean;
   bgmVolume?: number;
@@ -305,12 +394,13 @@ export const getDefaultHardwareAccel = (hardwareInfo?: HardwareAccelInfo | null)
     if (hardwareInfo) {
       const rec = hardwareInfo.recommended;
       // If server hardware support detected a dedicated GPU encoder (nvenc, amf, qsv)
-      if (rec && (rec === 'nvenc' || rec === 'amf' || rec === 'qsv')) {
+      if (rec && (rec === 'nvenc' || rec === 'amf' || rec === 'qsv' || rec === 'videotoolbox')) {
         return rec;
       }
       if (hardwareInfo.support?.nvenc) return 'nvenc';
       if (hardwareInfo.support?.amf) return 'amf';
       if (hardwareInfo.support?.qsv) return 'qsv';
+      if (hardwareInfo.support?.videotoolbox) return 'videotoolbox';
       // If server has no dedicated GPU encoder (CPU only), check if client browser supports WebCodecs GPU
       if (isWebCodecsGpuSupported()) {
         return 'client_gpu';
@@ -332,6 +422,58 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   manualCropX: 50,
   isManualCropX: false,
   streamerPreset: 'none',
+  safeZone: 'off',
+  removePauses: false,
+  removeFillers: false,
+  punchZoom: false,
+  zoomStrength: 1.12,
+  audioCleanup: 'off',
+  hookIntroStyle: 'off',
+  hookIntroText: '',
+  hookIntroSeconds: 2.5,
+  coldOpen: false,
+  coldOpenSeconds: 2.5,
+  smartTrim: true,
+  autoSplit: true,
+  smartSplit: false,
+  speakerColors: true,
+  speakerBadges: false,
+  speakerBadgeSide: 'left',
+  speakerBadgeY: 15.5,
+  gameplayCamsTop: true,
+  censorProfanity: false,
+  translateCaptions: '',
+  normalizeLoudness: true,
+  duckMusic: true,
+  handleEnabled: false,
+  handleText: '',
+  handleSize: 44,
+  handleOpacity: 60,
+  handleX: 50,
+  handleY: 55,
+  progressBar: false,
+  loopEnding: false,
+  firstFrameCover: false,
+  blurBystanders: false,
+  endQuestion: false,
+  hookVideoMode: 'off',
+  hookVideoProject: '',
+  hookVideoFile: '',
+  hookVideoMaxSec: 4,
+  outroVideoProject: '',
+  outroVideoFile: '',
+  narrativeSeconds: 0,
+  brandAccount: '',
+  endTeaser: false,
+  seriesMode: false,
+  autoCover: false,
+  abVariants: false,
+  varyTemplates: false,
+  brollSource: 'library',
+  aiKeywords: false,
+  aiPunchZoom: false,
+  aiBroll: false,
+  aiSfx: false,
   facecamPosition: 'auto',
   titlePosition: 'auto',
   captionStyle: 'viral_pop',
@@ -351,6 +493,7 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   titleXPercent: 50,
   subtitleYPercent: 21,
   subtitleOffsetSeconds: 0.0,
+  subtitleSource: 'whisper',
   subtitleCenterYPercent: 50,
   isCustomTitleY: false,
   bgmVolume: 25,
@@ -373,6 +516,74 @@ function getSavedStudioPreferences(): Partial<StudioPreferences> {
   }
 }
 
+/** Studio settings sections (each shows a few setting groups; see studio-section.css). */
+export type StudioSection = 'layout' | 'text' | 'effects' | 'audio' | 'brand' | 'export';
+const STUDIO_SECTIONS: StudioSection[] = ['layout', 'text', 'effects', 'audio', 'brand', 'export'];
+
+/**
+ * Undo / redo of the Studio settings. Kept at module level so it survives the Studio remounting (undo works by
+ * writing a snapshot back to the saved preferences and remounting, like style presets). Quick successive
+ * changes (a slider drag) are grouped into one step.
+ */
+const prefsHistory = { past: [] as string[], future: [] as string[], current: '', restoring: false, settleUntil: 0, timer: 0 as number, pending: '' };
+function flushPrefsHistory() {
+  if (!prefsHistory.pending) return;
+  window.clearTimeout(prefsHistory.timer);
+  if (prefsHistory.current && prefsHistory.current !== prefsHistory.pending) {
+    prefsHistory.past = [...prefsHistory.past, prefsHistory.current].slice(-60);
+    prefsHistory.future = [];
+  }
+  prefsHistory.current = prefsHistory.pending;
+  prefsHistory.pending = '';
+  window.dispatchEvent(new Event('cheatclip-prefs-history'));
+}
+function recordPrefs(json: string) {
+  // the first saves after a (re)mount are the Studio settling its derived values, not user changes
+  if (prefsHistory.restoring || !prefsHistory.current) { prefsHistory.restoring = false; prefsHistory.settleUntil = Date.now() + 1500; }
+  if (!prefsHistory.current || Date.now() < prefsHistory.settleUntil) {
+    prefsHistory.current = json;
+    return;
+  }
+  if (json === prefsHistory.current) { prefsHistory.pending = ''; window.clearTimeout(prefsHistory.timer); return; }
+  prefsHistory.pending = json;
+  window.clearTimeout(prefsHistory.timer);
+  prefsHistory.timer = window.setTimeout(flushPrefsHistory, 700);
+}
+function stepPrefsHistory(dir: -1 | 1): boolean {
+  flushPrefsHistory();
+  const from = dir < 0 ? prefsHistory.past : prefsHistory.future;
+  if (!from.length) return false;
+  const target = from[from.length - 1];
+  if (dir < 0) { prefsHistory.past = from.slice(0, -1); prefsHistory.future = [...prefsHistory.future, prefsHistory.current]; }
+  else { prefsHistory.future = from.slice(0, -1); prefsHistory.past = [...prefsHistory.past, prefsHistory.current]; }
+  prefsHistory.current = target;
+  prefsHistory.restoring = true;
+  try { localStorage.setItem(STUDIO_PREFS_KEY, target); } catch { return false; }
+  return true;
+}
+
+/** Second caption style used for the B version of each clip. */
+const AB_ALT_STYLE: Partial<Record<CaptionStyle, CaptionStyle>> = {
+  viral_pop: 'beast_punch', beast_punch: 'viral_pop', cyber_violet: 'electric_cyan', fire_red: 'golden_aura',
+  electric_cyan: 'cyber_violet', golden_aura: 'fire_red', clean_minimal: 'viral_pop', dynamic_minimal: 'pill_box',
+  pill_box: 'dynamic_minimal', typewriter: 'viral_pop', quiet_lowercase: 'clean_minimal',
+};
+
+/** Special launches (highlight reel, cross-video compilation) pass their own clips and mode. */
+export interface LaunchOverrides {
+  safeZone?: SafeZoneOption;
+  clips?: ViralClip[];
+  renderMode?: 'separate' | 'merged';
+  compilationTitle?: string;
+  transitionWhoosh?: boolean;
+  /** Launched by auto-finish / compilation: no confirmation dialogs. */
+  auto?: boolean;
+}
+
+/** Caption styles rotated across clips by "vary every clip" (so clips are not near-identical). */
+const VARY_STYLES: CaptionStyle[] = ['viral_pop', 'beast_punch', 'electric_cyan', 'golden_aura', 'pill_box', 'cyber_violet'];
+const VARY_HOOKS: HookIntroStyle[] = ['quote', 'teaser', 'title'];
+
 export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   videoUrl,
   videoId,
@@ -393,9 +604,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   onOpenCookiesModal,
   onBackToClips,
   transcript = [],
+  autoLaunchToken = 0,
+  autoLaunchSafeZone,
+  autoLaunchOverrides,
+  onRequestRemount,
+  onAutoLaunchHandled,
 }) => {
-  const { t } = useLanguage();
-  const isYouTube = !videoId?.startsWith('upload_') && !videoId?.startsWith('gdrive_') && !videoId?.startsWith('twitch_') && !videoUrl?.includes('/api/video') && !videoUrl?.includes('twitch.tv');
+  const { t, language } = useLanguage();
+  const isYouTube = !videoId?.startsWith('upload_') && !/^(gdrive|tiktok|ig)_/.test(videoId ?? '') && !videoId?.startsWith('twitch_') && !videoUrl?.includes('/api/video') && !videoUrl?.includes('twitch.tv');
   const isTwitch = Boolean(videoId?.startsWith('twitch_') || videoUrl?.includes('twitch.tv'));
   const [hasCookies, setHasCookies] = useState<boolean>(() => hasStoredCookies());
 
@@ -419,6 +635,73 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [manualCropX, setManualCropX] = useState<number>(() => getSavedStudioPreferences().manualCropX ?? DEFAULT_STUDIO_PREFS.manualCropX);
   const [isManualCropX, setIsManualCropX] = useState<boolean>(() => getSavedStudioPreferences().isManualCropX ?? DEFAULT_STUDIO_PREFS.isManualCropX);
   const [streamerPreset, setStreamerPreset] = useState<StreamerPreset>(() => getSavedStudioPreferences().streamerPreset ?? DEFAULT_STUDIO_PREFS.streamerPreset);
+  const [safeZone, setSafeZone] = useState<SafeZoneOption>(() => getSavedStudioPreferences().safeZone ?? DEFAULT_STUDIO_PREFS.safeZone);
+  const [removePauses, setRemovePauses] = useState<boolean>(() => getSavedStudioPreferences().removePauses ?? DEFAULT_STUDIO_PREFS.removePauses);
+  const [removeFillers, setRemoveFillers] = useState<boolean>(() => getSavedStudioPreferences().removeFillers ?? DEFAULT_STUDIO_PREFS.removeFillers);
+  const [punchZoom, setPunchZoom] = useState<boolean>(() => getSavedStudioPreferences().punchZoom ?? DEFAULT_STUDIO_PREFS.punchZoom);
+  const [zoomStrength, setZoomStrength] = useState<number>(() => getSavedStudioPreferences().zoomStrength ?? DEFAULT_STUDIO_PREFS.zoomStrength);
+  const [audioCleanup, setAudioCleanup] = useState<AudioCleanupLevel>(() => getSavedStudioPreferences().audioCleanup ?? DEFAULT_STUDIO_PREFS.audioCleanup);
+  const [hookIntroStyle, setHookIntroStyle] = useState<HookIntroStyle>(() => getSavedStudioPreferences().hookIntroStyle ?? DEFAULT_STUDIO_PREFS.hookIntroStyle);
+  const [hookIntroText, setHookIntroText] = useState<string>(() => getSavedStudioPreferences().hookIntroText ?? DEFAULT_STUDIO_PREFS.hookIntroText);
+  const [hookIntroSeconds, setHookIntroSeconds] = useState<number>(() => getSavedStudioPreferences().hookIntroSeconds ?? DEFAULT_STUDIO_PREFS.hookIntroSeconds);
+  const [coldOpen, setColdOpen] = useState<boolean>(() => getSavedStudioPreferences().coldOpen ?? DEFAULT_STUDIO_PREFS.coldOpen);
+  const [coldOpenSeconds, setColdOpenSeconds] = useState<number>(() => getSavedStudioPreferences().coldOpenSeconds ?? DEFAULT_STUDIO_PREFS.coldOpenSeconds);
+  const [smartTrim, setSmartTrim] = useState<boolean>(() => getSavedStudioPreferences().smartTrim ?? DEFAULT_STUDIO_PREFS.smartTrim);
+  const [autoSplit, setAutoSplit] = useState<boolean>(() => getSavedStudioPreferences().autoSplit ?? DEFAULT_STUDIO_PREFS.autoSplit ?? true);
+  const [smartSplit, setSmartSplit] = useState<boolean>(() => getSavedStudioPreferences().smartSplit ?? DEFAULT_STUDIO_PREFS.smartSplit ?? false);
+  const [speakerColors, setSpeakerColors] = useState<boolean>(() => getSavedStudioPreferences().speakerColors ?? DEFAULT_STUDIO_PREFS.speakerColors ?? true);
+  const [speakerBadges, setSpeakerBadges] = useState<boolean>(() => getSavedStudioPreferences().speakerBadges ?? false);
+  const [censorProfanity, setCensorProfanity] = useState<boolean>(() => getSavedStudioPreferences().censorProfanity ?? false);
+  const [translateCaptions, setTranslateCaptions] = useState<string>(() => getSavedStudioPreferences().translateCaptions ?? '');
+  const [normalizeLoudness, setNormalizeLoudness] = useState<boolean>(() => getSavedStudioPreferences().normalizeLoudness ?? true);
+  const [duckMusic, setDuckMusic] = useState<boolean>(() => getSavedStudioPreferences().duckMusic ?? true);
+  // lyrics belong to one song, so they are kept per video, not in the presets
+  const [lyricsText, setLyricsText] = useState<string>(() => {
+    try { return localStorage.getItem(`cheatclip_lyrics_${videoId}`) || ''; } catch { return ''; }
+  });
+  useEffect(() => {
+    try {
+      if (lyricsText.trim()) localStorage.setItem(`cheatclip_lyrics_${videoId}`, lyricsText);
+      else localStorage.removeItem(`cheatclip_lyrics_${videoId}`);
+    } catch { /* ignore */ }
+  }, [lyricsText, videoId]);
+  const [gameplayCamsTop, setGameplayCamsTop] = useState<boolean>(() => getSavedStudioPreferences().gameplayCamsTop ?? true);
+  const [handleEnabled, setHandleEnabled] = useState<boolean>(() => getSavedStudioPreferences().handleEnabled ?? false);
+  const [handleText, setHandleText] = useState<string>(() => getSavedStudioPreferences().handleText ?? '');
+  const [handleSize, setHandleSize] = useState<number>(() => getSavedStudioPreferences().handleSize ?? 44);
+  const [handleOpacity, setHandleOpacity] = useState<number>(() => getSavedStudioPreferences().handleOpacity ?? 60);
+  const [handleX, setHandleX] = useState<number>(() => getSavedStudioPreferences().handleX ?? 50);
+  const [handleY, setHandleY] = useState<number>(() => getSavedStudioPreferences().handleY ?? 55);
+  const [progressBar, setProgressBar] = useState<boolean>(() => getSavedStudioPreferences().progressBar ?? false);
+  const [loopEnding, setLoopEnding] = useState<boolean>(() => getSavedStudioPreferences().loopEnding ?? false);
+  const [firstFrameCover, setFirstFrameCover] = useState<boolean>(() => getSavedStudioPreferences().firstFrameCover ?? false);
+  const [blurBystanders, setBlurBystanders] = useState<boolean>(() => getSavedStudioPreferences().blurBystanders ?? false);
+  const [endQuestion, setEndQuestion] = useState<boolean>(() => getSavedStudioPreferences().endQuestion ?? false);
+  const [hookVideoMode, setHookVideoMode] = useState<'off' | 'random' | 'pick'>(() => getSavedStudioPreferences().hookVideoMode ?? 'off');
+  const [hookVideoProject, setHookVideoProject] = useState<string>(() => getSavedStudioPreferences().hookVideoProject ?? '');
+  const [hookVideoFile, setHookVideoFile] = useState<string>(() => getSavedStudioPreferences().hookVideoFile ?? '');
+  const [hookVideoMaxSec, setHookVideoMaxSec] = useState<number>(() => getSavedStudioPreferences().hookVideoMaxSec ?? 4);
+  const [outroVideoProject, setOutroVideoProject] = useState<string>(() => getSavedStudioPreferences().outroVideoProject ?? '');
+  const [outroVideoFile, setOutroVideoFile] = useState<string>(() => getSavedStudioPreferences().outroVideoFile ?? '');
+  const [narrativeSeconds, setNarrativeSeconds] = useState<number>(() => getSavedStudioPreferences().narrativeSeconds ?? 0);
+  const [brandAccount, setBrandAccount] = useState<string>(() => getSavedStudioPreferences().brandAccount ?? '');
+  const [endTeaser, setEndTeaser] = useState<boolean>(() => getSavedStudioPreferences().endTeaser ?? false);
+  const [seriesMode, setSeriesMode] = useState<boolean>(() => getSavedStudioPreferences().seriesMode ?? false);
+  const [autoCover, setAutoCover] = useState<boolean>(() => getSavedStudioPreferences().autoCover ?? false);
+  const [abVariants, setAbVariants] = useState<boolean>(() => getSavedStudioPreferences().abVariants ?? false);
+  const [studioSection, setStudioSection] = useState<StudioSection>(() => {
+    try { return (localStorage.getItem('cheatclip_studio_section') as StudioSection) || 'layout'; } catch { return 'layout'; }
+  });
+  useEffect(() => { try { localStorage.setItem('cheatclip_studio_section', studioSection); } catch { /* ignore */ } }, [studioSection]);
+  const [varyTemplates, setVaryTemplates] = useState<boolean>(() => getSavedStudioPreferences().varyTemplates ?? false);
+  const [brollSource, setBrollSource] = useState<'library' | 'ai' | 'both'>(() => getSavedStudioPreferences().brollSource ?? 'library');
+  const [aiKeywords, setAiKeywords] = useState<boolean>(() => getSavedStudioPreferences().aiKeywords ?? false);
+  const [aiPunchZoom, setAiPunchZoom] = useState<boolean>(() => getSavedStudioPreferences().aiPunchZoom ?? false);
+  const [aiBroll, setAiBroll] = useState<boolean>(() => getSavedStudioPreferences().aiBroll ?? false);
+  const [aiSfx, setAiSfx] = useState<boolean>(() => getSavedStudioPreferences().aiSfx ?? false);
+  const [speakerBadgeSide, setSpeakerBadgeSide] = useState<'left' | 'right'>(() => getSavedStudioPreferences().speakerBadgeSide ?? 'left');
+  const [speakerBadgeY, setSpeakerBadgeY] = useState<number>(() => getSavedStudioPreferences().speakerBadgeY ?? 15.5);
+  const [speakerNameDrafts, setSpeakerNameDrafts] = useState<Record<string, string>>({});
   const [facecamPosition, setFacecamPosition] = useState<FacecamPosition>(() => getSavedStudioPreferences().facecamPosition ?? DEFAULT_STUDIO_PREFS.facecamPosition);
   const [titlePrefix, setTitlePrefix] = useState<string>(() => getSavedStudioPreferences().titlePrefix ?? DEFAULT_STUDIO_PREFS.titlePrefix);
   const [titleSuffix, setTitleSuffix] = useState<string>(() => getSavedStudioPreferences().titleSuffix ?? DEFAULT_STUDIO_PREFS.titleSuffix);
@@ -457,6 +740,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [isTitleFontDragging, setIsTitleFontDragging] = useState<boolean>(false);
   const [isSubFontDragging, setIsSubFontDragging] = useState<boolean>(false);
   const titleFontInputRef = useRef<HTMLInputElement | null>(null);
+  const measureTitleCanvas = useRef<HTMLCanvasElement | null>(null);
   const subtitleFontInputRef = useRef<HTMLInputElement | null>(null);
   const [fileNamePrefix, setFileNamePrefix] = useState<string>(() => getSavedStudioPreferences().fileNamePrefix ?? DEFAULT_STUDIO_PREFS.fileNamePrefix);
   const [fileNameSuffix, setFileNameSuffix] = useState<string>(() => getSavedStudioPreferences().fileNameSuffix ?? DEFAULT_STUDIO_PREFS.fileNameSuffix);
@@ -466,6 +750,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [titleXPercent, setTitleXPercent] = useState<number>(() => getSavedStudioPreferences().titleXPercent ?? DEFAULT_STUDIO_PREFS.titleXPercent);
   const [subtitleYPercent, setSubtitleYPercent] = useState<number>(() => getSavedStudioPreferences().subtitleYPercent ?? DEFAULT_STUDIO_PREFS.subtitleYPercent);
   const [subtitleOffsetSeconds, setSubtitleOffsetSeconds] = useState<number>(() => getSavedStudioPreferences().subtitleOffsetSeconds ?? DEFAULT_STUDIO_PREFS.subtitleOffsetSeconds);
+  const [subtitleSource, setSubtitleSource] = useState<'whisper' | 'captions'>(() => getSavedStudioPreferences().subtitleSource ?? DEFAULT_STUDIO_PREFS.subtitleSource ?? 'whisper');
   const [subtitlePositionMode, setSubtitlePositionMode] = useState<SubtitlePositionMode>(() => getSavedStudioPreferences().subtitlePositionMode ?? DEFAULT_STUDIO_PREFS.subtitlePositionMode);
   const [subtitleCenterYPercent, setSubtitleCenterYPercent] = useState<number>(() => getSavedStudioPreferences().subtitleCenterYPercent ?? DEFAULT_STUDIO_PREFS.subtitleCenterYPercent);
   const [isCustomTitleY, setIsCustomTitleY] = useState<boolean>(() => getSavedStudioPreferences().isCustomTitleY ?? DEFAULT_STUDIO_PREFS.isCustomTitleY);
@@ -526,7 +811,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     if (saved && isManual) {
       if (saved === 'client_gpu' && isWebCodecsGpuSupported()) return 'client_gpu';
       if (saved === 'browser_wasm') return 'browser_wasm';
-      if (saved === 'auto' || saved === 'cpu' || saved === 'nvenc' || saved === 'amf' || saved === 'qsv') return saved;
+      if (saved === 'auto' || saved === 'cpu' || saved === 'nvenc' || saved === 'amf' || saved === 'qsv' || saved === 'videotoolbox') return saved;
     }
     return getDefaultHardwareAccel(null);
   });
@@ -561,6 +846,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             if (current === 'qsv' && !data.support?.qsv) {
               return isWebCodecsGpuSupported() ? 'client_gpu' : 'browser_wasm';
             }
+            if (current === 'videotoolbox' && !data.support?.videotoolbox) {
+              return isWebCodecsGpuSupported() ? 'client_gpu' : 'browser_wasm';
+            }
             return current;
           });
         }
@@ -574,7 +862,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
   const loadCustomFontFace = (name: string, url: string) => {
     try {
-      const font = new FontFace(name, `url(${url})`, {
+      // Quote + encode: font files such as "Lilita One.ttf" contain spaces, which break an unquoted url()
+      const font = new FontFace(name, `url("${encodeURI(url)}")`, {
         weight: '100 900',
         style: 'normal',
       });
@@ -682,7 +971,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const clipDuration = Math.max(1, clipEnd - clipStart);
 
   // Precompute and partition caption words/chunks for currentPreviewClip
-  const captionChunks = useMemo<CaptionChunk[]>(() => {
+  const rawCaptionChunks = useMemo<CaptionChunk[]>(() => {
     if (!currentPreviewClip) return [];
     const clipStart = currentPreviewClip.start_time;
     const clipEnd = currentPreviewClip.end_time;
@@ -806,12 +1095,39 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     return chunks;
   }, [transcript, currentPreviewClip]);
 
+  // Subtitle fixes ("Bang Goib" -> "bank gaib"): applied to the preview and sent with every render
+  const [wordFixVersion, setWordFixVersion] = useState(0);
+  const captionChunks = useMemo<CaptionChunk[]>(() => {
+    const fixes = getWordFixes();
+    if (!Object.keys(fixes).length) return rawCaptionChunks;
+    return rawCaptionChunks.map((c) => ({ ...c, words: applyWordFixes(c.words, fixes) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawCaptionChunks, wordFixVersion]);
+  const clipRawWords = useMemo(() => rawCaptionChunks.flatMap((c) => c.words), [rawCaptionChunks]);
+  const [fixSel, setFixSel] = useState<{ a: number; b: number } | null>(null);
+  const [fixText, setFixText] = useState('');
+  const selectFixWord = (i: number) => {
+    setFixSel((cur) => {
+      const next = cur && i > cur.a && i - cur.a <= 4 && cur.a === cur.b ? { a: cur.a, b: i } : { a: i, b: i };
+      const phrase = clipRawWords.slice(next.a, next.b + 1).map((w) => w.text).join(' ');
+      setFixText(getWordFixes()[phrase.toLowerCase()] ?? phrase);
+      return next;
+    });
+  };
+  const saveFix = () => {
+    if (!fixSel) return;
+    const phrase = clipRawWords.slice(fixSel.a, fixSel.b + 1).map((w) => w.text.replace(/[.,!?;:]+$/, '')).join(' ');
+    setWordFix(phrase, fixText.replace(/[.,!?;:]+$/, ''));
+    setFixSel(null);
+    setWordFixVersion((v) => v + 1);
+  };
+
   // Compute active chunk and word index for currentTime with user-adjustable sync offset
   const activeCaption = useMemo(() => {
     if (!captionChunks.length) return null;
 
     // Apply user-adjustable sync offset: positive means captions appear later; negative means earlier
-    const playhead = currentTime - subtitleOffsetSeconds;
+    const playhead = currentTime - subtitleOffsetSeconds + CAPTION_LEAD_SEC;
 
     const activeChunk = captionChunks.find(c => playhead >= (c.start - 0.06) && playhead <= (c.end + 0.25));
     if (activeChunk) {
@@ -880,8 +1196,85 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     return () => { isMounted = false; };
   }, [videoId, previewClipIndex, clipStart, videoUrl, facecamPosition, streamerPreset]);
 
+  // Framing timeline for the previewed clip (cuts + active speaker), computed by the backend on a 360p copy.
+  const [previewShots, setPreviewShots] = useState<{ key: string; shots: FramingShot[]; speakers: DetectedSpeaker[] }>({ key: '', shots: [], speakers: [] });
+  const stackedPreset = streamerPreset === 'two_speaker' || streamerPreset === 'three_speaker' || streamerPreset === 'four_speaker';
+  const previewShotsKey = `${videoId}|${clipStart.toFixed(2)}|${clipEnd.toFixed(2)}|${autoSplit ? 1 : 0}|${smartSplit ? 1 : 0}|${stackedPreset ? streamerPreset : ''}`;
+  useEffect(() => {
+    if (!videoId || !currentPreviewClip || !(stackedPreset || (streamerPreset === 'none' && facecamPosition === 'auto'))) return;
+    let alive = true;
+    const userCookies = getStoredCookies();
+    fetch('/api/preview-framing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_id: videoId, video_url: videoUrl || '', start: clipStart, end: clipEnd, cookies: userCookies || undefined, auto_split: autoSplit, smart_split: smartSplit, streamer_preset: stackedPreset ? streamerPreset : undefined }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (alive && data && Array.isArray(data.shots)) setPreviewShots({ key: previewShotsKey, shots: data.shots, speakers: Array.isArray(data.speakers) ? data.speakers : [] });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [previewShotsKey, videoId, videoUrl, clipStart, clipEnd, currentPreviewClip, streamerPreset, facecamPosition]);
+  const activePreviewShots = previewShots.key === previewShotsKey ? previewShots.shots : [];
+  // what the render will show: the detected shots with the user's per-shot layouts (Studio → Layout) applied
+  const [shotLayoutsRev, setShotLayoutsRev] = useState(0);
+  const framedPreviewShots = useMemo(
+    () => applyLayoutOverrides(activePreviewShots, getShotLayouts(videoId || '', clipStart, clipEnd)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activePreviewShots, videoId, clipStart, clipEnd, shotLayoutsRev]);
+  const previewSpeakers = previewShots.key === previewShotsKey ? previewShots.speakers.filter((sp) => sp.photo) : [];
+  const speakerName = (sp: DetectedSpeaker) => speakerNameDrafts[String(sp.id) + previewShotsKey] ?? findProfileName(sp.sig, sp.emb);
+  const previewBadgeSpeaker = (() => {
+    if (!speakerBadges || previewSpeakers.length < 2 || aspectRatio === '16:9_landscape') return null;
+    const shot = framingShotAt(framedPreviewShots, currentTime - clipStart);
+    if (!shot || shot.split || typeof shot.speaker !== 'number') return null;
+    return previewSpeakers.find((sp) => sp.id === shot.speaker) ?? null;
+  })();
+  const followsShots = activePreviewShots.length > 0 && !isManualCropX && enableFaceTracking
+    && streamerPreset === 'none' && facecamPosition === 'auto' && aspectRatio === '9:16';
+  // Same frame as the render (tiles / grid / crop), drawn from the live player onto a canvas over it
+  const previewDrawsShots = framedPreviewShots.length > 0 && !isManualCropX && (followsShots || stackedPreset)
+    && framedPreviewShots.some((s) => (s.tiles?.length ?? 0) >= 2 || s.split);
+
+  // AI effects preview: ask the AI for this clip's moments once (cached and reused by the render)
+  const aiEffectsOn = aiKeywords || aiPunchZoom || aiBroll || aiSfx;
+  setMomentsBrollSource(brollSource);
+  const [previewMoments, setPreviewMoments] = useState<{ key: string; m: ClipMoments | null; loading: boolean }>({ key: '', m: null, loading: false });
+  const previewMomentsKey = currentPreviewClip ? `${momentsKey(clipStart, clipEnd)}|${brollSource}` : '';
+  useEffect(() => {
+    if (!aiEffectsOn || !currentPreviewClip || !previewMomentsKey) return;
+    const cached = getCachedMoments(clipStart, clipEnd);
+    if (cached) { setPreviewMoments({ key: previewMomentsKey, m: cached, loading: false }); return; }
+    const words = captionChunks.flatMap((c) => c.words)
+      .filter((w) => w.end > clipStart && w.start < clipEnd)
+      .map((w) => ({ word: w.text, start: Math.max(0, w.start - clipStart), end: Math.max(0.05, w.end - clipStart) }));
+    if (!words.length) return;
+    let alive = true;
+    setPreviewMoments({ key: previewMomentsKey, m: null, loading: true });
+    const hookOn = hookIntroStyle !== 'off';
+    fetchClipMoments(clipStart, clipEnd, words, {
+      title: currentPreviewClip.title_suggestion || currentPreviewClip.title,
+      lang: detectClipLanguage(currentPreviewClip, language === 'en' ? 'en' : 'id'),
+      hookPhrase: (currentPreviewClip.key_quotes || [])[0] || '',
+      avoidUntil: hookOn ? hookIntroSeconds + 0.2 : 0.3,
+    }).then((m) => { if (alive) setPreviewMoments({ key: previewMomentsKey, m, loading: false }); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiEffectsOn, previewMomentsKey, captionChunks.length]);
+  const activeMoments = previewMoments.key === previewMomentsKey ? previewMoments.m : null;
+  const localT = currentTime - clipStart;
+  const previewKeyword = aiKeywords && activeMoments ? activeMoments.plan.keywords.find((k) => localT >= k.start && localT < k.end) : undefined;
+  const previewPunch = aiPunchZoom && activeMoments ? activeMoments.plan.punch.some(([a, b]) => localT >= a && localT < b) : false;
+  const previewBroll = aiBroll && activeMoments ? activeMoments.plan.broll.find((b) => localT >= b.start && localT < b.end) : undefined;
+
   // Calculate horizontal crop percentage (0 = leftmost edge, 50 = center, 100 = rightmost edge)
   const previewCropPercent = useMemo(() => {
+    if (followsShots) {
+      const cx = Math.max(0.08, Math.min(0.92, framingCxAt(framedPreviewShots, currentTime - clipStart)));
+      // same mapping as the renderers: crop centred on cx, clamped to the frame (9:16 window = 0.316 of 16:9 width)
+      return Math.max(0, Math.min(100, ((cx - 0.158) / 0.684) * 100));
+    }
     if (isManualCropX) {
       return Math.max(0, Math.min(100, Math.round(manualCropX)));
     }
@@ -911,7 +1304,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       }
     }
     return 50;
-  }, [isManualCropX, manualCropX, enableFaceTracking, aspectRatio, streamerPreset, facecamPosition, faceBox]);
+  }, [isManualCropX, manualCropX, enableFaceTracking, aspectRatio, streamerPreset, facecamPosition, faceBox, followsShots, framedPreviewShots, currentTime, clipStart]);
 
   // Helper duration formatter
   const formatDuration = (seconds: number) => {
@@ -925,7 +1318,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const initPreviewPlayer = () => {
     if (!videoId && !videoUrl) return;
 
-    const isDirect = Boolean(videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || videoId?.startsWith('gdrive_')));
+    const isDirect = Boolean(videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')));
     if (isDirect) {
       setPlayerReady(true);
       setCurrentTime(clipStart);
@@ -1042,6 +1435,17 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             onStateChange: (event: any) => {
               if (event.data === 1) {
                 // PLAYING
+                // YouTube re-loads its captions module on play (e.g. accounts set to "always show captions"),
+                // which drew a second, auto-translated subtitle line over our own captions in the preview.
+                try {
+                  if (typeof event.target.unloadModule === 'function') {
+                    event.target.unloadModule('captions');
+                    event.target.unloadModule('cc');
+                  }
+                  if (typeof event.target.setOption === 'function') {
+                    event.target.setOption('captions', 'track', {});
+                  }
+                } catch { /* player API not ready */ }
                 setIsPlaying(true);
                 startTracking();
               } else {
@@ -1639,6 +2043,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     lines: number,
     preset: StreamerPreset = streamerPreset
   ): { titleY: number; subtitleY: number; subCenterY: number } => {
+    if (isNewLayout(preset)) {
+      const d = LAYOUT_DEFAULT_POSITIONS[preset];
+      return { titleY: d.titleY, subtitleY: d.subtitleY, subCenterY: 50 };
+    }
     if (preset === 'split_top_cam') {
       return {
         titleY: lines >= 3 ? 3.5 : 4.5,
@@ -1690,6 +2098,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     lines: number,
     preset: StreamerPreset = streamerPreset
   ) => {
+    if (isNewLayout(preset)) {
+      return { maxTitleY: 40.0, maxSubY: 50.0 };
+    }
     if (preset === 'split_top_cam') {
       return {
         maxTitleY: 35.0,
@@ -1815,6 +2226,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setSubtitleOffsetSeconds(0.0);
   };
 
+  // Settings changed after a render started? (a running render keeps the settings it was launched with)
+  const [prefsSig, setPrefsSig] = useState('');
+  const [launchSig, setLaunchSig] = useState('');
+  const [campaignNote, setCampaignNote] = useState('');
+  const [postPlatform, setPostPlatform] = useState<PostPlatformId>(() => getActivePreset()?.platforms?.[0] || 'tiktok');
+  const notifyCampaign = (msg: string) => setCampaignNote(msg);
+  const launchSigRef = useRef('');
+  useEffect(() => { launchSigRef.current = prefsSig; }, [prefsSig]);
+
   // Automatically persist studio customization preferences to localStorage
   useEffect(() => {
     const prefs: StudioPreferences = {
@@ -1824,6 +2244,58 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       manualCropX,
       isManualCropX,
       streamerPreset,
+      safeZone,
+      removePauses,
+      removeFillers,
+      punchZoom,
+      zoomStrength,
+      audioCleanup,
+      hookIntroStyle,
+      hookIntroText,
+      hookIntroSeconds,
+      coldOpen,
+      coldOpenSeconds,
+      smartTrim,
+      autoSplit,
+      smartSplit,
+      speakerColors,
+      speakerBadges,
+      speakerBadgeSide,
+      speakerBadgeY,
+      gameplayCamsTop,
+      censorProfanity,
+      translateCaptions,
+      normalizeLoudness,
+      duckMusic,
+      handleEnabled,
+      handleText,
+      handleSize,
+      handleOpacity,
+      handleX,
+      handleY,
+      progressBar,
+      loopEnding,
+      firstFrameCover,
+      blurBystanders,
+      endQuestion,
+      hookVideoMode,
+      hookVideoProject,
+      hookVideoFile,
+      hookVideoMaxSec,
+      outroVideoProject,
+      outroVideoFile,
+      narrativeSeconds,
+      brandAccount,
+      endTeaser,
+      seriesMode,
+      autoCover,
+      abVariants,
+      varyTemplates,
+      brollSource,
+      aiKeywords,
+      aiPunchZoom,
+      aiBroll,
+      aiSfx,
       facecamPosition,
       titlePosition,
       captionStyle,
@@ -1842,6 +2314,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       titleYPercent,
       subtitleYPercent,
       subtitleOffsetSeconds,
+      subtitleSource,
       subtitleCenterYPercent,
       isCustomTitleY,
       bgmVolume,
@@ -1852,8 +2325,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       titlePrefix,
       titleSuffix,
     };
+    // Signature of the current settings: compared with the one the last render started with
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // the per-shot layouts (Studio → Layout) of the clips being rendered travel with the render too
+    const layoutsSig = selectedClips.map((c) => getShotLayouts(videoId || '', c.start_time, c.end_time));
+    setPrefsSig(JSON.stringify(prefs) + '|' + JSON.stringify(getWordFixes()) + '|' + JSON.stringify(layoutsSig));
     try {
       localStorage.setItem(STUDIO_PREFS_KEY, JSON.stringify(prefs));
+      recordPrefs(JSON.stringify(prefs));
     } catch (e) {
       console.warn('Failed to persist studio preferences to localStorage:', e);
     }
@@ -1862,6 +2341,58 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     backgroundStyle,
     enableFaceTracking,
     streamerPreset,
+    safeZone,
+    removePauses,
+    removeFillers,
+    punchZoom,
+    zoomStrength,
+    audioCleanup,
+    hookIntroStyle,
+    hookIntroText,
+    hookIntroSeconds,
+    coldOpen,
+    coldOpenSeconds,
+    smartTrim,
+    autoSplit,
+    smartSplit,
+    speakerColors,
+    speakerBadges,
+    speakerBadgeSide,
+    speakerBadgeY,
+    gameplayCamsTop,
+    censorProfanity,
+    translateCaptions,
+    normalizeLoudness,
+    duckMusic,
+    handleEnabled,
+    handleText,
+    handleSize,
+    handleOpacity,
+    handleX,
+    handleY,
+    progressBar,
+    loopEnding,
+    firstFrameCover,
+    blurBystanders,
+    endQuestion,
+    hookVideoMode,
+    hookVideoProject,
+    hookVideoFile,
+    hookVideoMaxSec,
+    outroVideoProject,
+    outroVideoFile,
+    narrativeSeconds,
+    brandAccount,
+    endTeaser,
+    seriesMode,
+    autoCover,
+    abVariants,
+    varyTemplates,
+    brollSource,
+    aiKeywords,
+    aiPunchZoom,
+    aiBroll,
+    aiSfx,
     facecamPosition,
     titlePosition,
     captionStyle,
@@ -1880,6 +2411,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     titleYPercent,
     subtitleYPercent,
     subtitleOffsetSeconds,
+    subtitleSource,
     subtitleCenterYPercent,
     isCustomTitleY,
     bgmVolume,
@@ -1889,6 +2421,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     fileNameSuffix,
     titlePrefix,
     titleSuffix,
+    selectedClips,
+    videoId,
+    shotLayoutsRev,
   ]);
 
   const handleResetToDefaults = () => {
@@ -1896,6 +2431,46 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setBackgroundStyle(DEFAULT_STUDIO_PREFS.backgroundStyle);
     setEnableFaceTracking(DEFAULT_STUDIO_PREFS.enableFaceTracking);
     setStreamerPreset(DEFAULT_STUDIO_PREFS.streamerPreset);
+    setSafeZone(DEFAULT_STUDIO_PREFS.safeZone);
+    setRemovePauses(DEFAULT_STUDIO_PREFS.removePauses);
+    setRemoveFillers(DEFAULT_STUDIO_PREFS.removeFillers);
+    setPunchZoom(DEFAULT_STUDIO_PREFS.punchZoom);
+    setZoomStrength(DEFAULT_STUDIO_PREFS.zoomStrength);
+    setAudioCleanup(DEFAULT_STUDIO_PREFS.audioCleanup);
+    setHookIntroStyle(DEFAULT_STUDIO_PREFS.hookIntroStyle);
+    setHookIntroText(DEFAULT_STUDIO_PREFS.hookIntroText);
+    setHookIntroSeconds(DEFAULT_STUDIO_PREFS.hookIntroSeconds);
+    setColdOpen(DEFAULT_STUDIO_PREFS.coldOpen);
+    setColdOpenSeconds(DEFAULT_STUDIO_PREFS.coldOpenSeconds);
+    setSmartTrim(DEFAULT_STUDIO_PREFS.smartTrim);
+    setAutoSplit(DEFAULT_STUDIO_PREFS.autoSplit ?? true);
+    setSmartSplit(DEFAULT_STUDIO_PREFS.smartSplit ?? false);
+    setSpeakerColors(DEFAULT_STUDIO_PREFS.speakerColors ?? true);
+    setSpeakerBadges(false);
+    setSpeakerBadgeSide('left');
+    setSpeakerBadgeY(15.5);
+    setHandleEnabled(false);
+    setHandleText('');
+    setHandleSize(44);
+    setHandleOpacity(60);
+    setHandleX(50);
+    setHandleY(55);
+    setProgressBar(false);
+    setLoopEnding(false);
+    setFirstFrameCover(false);
+    setBlurBystanders(false);
+    setEndQuestion(false);
+    setHookVideoMode('off');
+    setEndTeaser(false);
+    setSeriesMode(false);
+    setAutoCover(false);
+    setAbVariants(false);
+    setBrollSource('library');
+    setVaryTemplates(false);
+    setAiKeywords(false);
+    setAiPunchZoom(false);
+    setAiBroll(false);
+    setAiSfx(false);
     setFacecamPosition(DEFAULT_STUDIO_PREFS.facecamPosition);
     setTitlePosition(DEFAULT_STUDIO_PREFS.titlePosition);
     setCaptionStyle(DEFAULT_STUDIO_PREFS.captionStyle);
@@ -1919,6 +2494,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setSubtitleYPercent(DEFAULT_STUDIO_PREFS.subtitleYPercent);
     setSubtitleCenterYPercent(DEFAULT_STUDIO_PREFS.subtitleCenterYPercent);
     setSubtitleOffsetSeconds(DEFAULT_STUDIO_PREFS.subtitleOffsetSeconds);
+    setSubtitleSource(DEFAULT_STUDIO_PREFS.subtitleSource ?? 'whisper');
     setIsCustomTitleY(DEFAULT_STUDIO_PREFS.isCustomTitleY);
     setBgmVolume(DEFAULT_STUDIO_PREFS.bgmVolume);
     setHookSfxVolume(DEFAULT_STUDIO_PREFS.hookSfxVolume);
@@ -1937,26 +2513,109 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     }
   };
 
-  const handleLaunch = () => {
-    const enrichedSelectedClips = selectedClips.map(c => {
+  const handleLaunch = (overrides?: LaunchOverrides) => {
+    setLaunchSig(launchSigRef.current);
+    const sourceClips = overrides?.clips ?? selectedClips;
+    const launchMode = overrides?.renderMode ?? renderMode;
+    const baseClips = sourceClips.map(c => {
       const key = `${c.start_time}_${c.end_time}`;
       const custom = customClipTitles[key];
       const effectiveTitle = (custom !== undefined && custom.trim()) ? custom.trim() : (c.title_suggestion || c.title);
       const { formatted } = formatTitleSmart(effectiveTitle, titleTextCase);
       return {
         ...c,
+        hook_intro_text: buildHookText({ ...c, title: effectiveTitle }, hookIntroStyle, hookIntroText, language),
+        ai_moments: getCachedMoments(c.start_time, c.end_time)?.data,
         title: effectiveTitle,
         title_suggestion: effectiveTitle,
         custom_title: effectiveTitle,
         formatted_title: formatted,
       };
     });
+    // Series: Part 1/2/3 in timeline order, each ending with a teaser for the next part
+    const seriesOn = seriesMode && launchMode === 'separate' && baseClips.length > 1;
+    const ordered = seriesOn ? [...baseClips].sort((a, b) => a.start_time - b.start_time) : baseClips;
+    const withSeries = ordered.map((c, i) => seriesOn ? { ...c, series_index: i + 1, series_total: ordered.length } : c);
+    // Vary every clip: rotate caption style and hook card so a batch is never "substantially identical"
+    const varyOn = varyTemplates && launchMode === 'separate' && withSeries.length > 1 && !(abVariants && launchMode === 'separate');
+    if (varyOn) {
+      withSeries.forEach((c, i) => {
+        const style = VARY_STYLES[(VARY_STYLES.indexOf(captionStyle) + i + VARY_STYLES.length) % VARY_STYLES.length] || captionStyle;
+        Object.assign(c, {
+          caption_style_override: i === 0 ? undefined : style,
+          hook_intro_text: hookIntroStyle === 'off' ? c.hook_intro_text : buildHookText(c, VARY_HOOKS[i % VARY_HOOKS.length], hookIntroText, language),
+        });
+      });
+    }
+    // Campaign rules: durations, logo, song, AI, start date (confirm before rendering a clip that would be rejected)
+    const campaign = getActivePreset();
+    const aiBlocked = campaign?.aiAllowed === false;
+    const issues = checkRenderAgainstCampaign(campaign, withSeries.map((c) => ({ ...c, text: `${c.caption_suggestion || ''} ${c.transcript || ''}` })), {
+      aiVisuals: aiBroll && brollSource !== 'library', hasBgm: Boolean(bgmFilePath),
+      hasOutro: Boolean(outroVideoProject && outroVideoFile),
+      hookSeconds: hookVideoMode !== 'off' && hookVideoProject ? hookVideoMaxSec : 0,
+    });
+    if (issues.length && !overrides?.auto) {
+      const lines = issues.map((x) => `${x.level === 'error' ? '✖' : '⚠'} ${t.studio.campaignIssues[x.code as keyof typeof t.studio.campaignIssues] || x.code}${x.detail ? ` — ${x.detail}` : ''}`);
+      if (issues.some((x) => x.level === 'error') && !window.confirm(`${t.studio.campaignCheckTitle(campaign?.name || '')}\n\n${lines.join('\n')}\n\n${t.studio.campaignCheckConfirm}`)) return;
+      if (!issues.some((x) => x.level === 'error')) notifyCampaign(lines.join('  ·  '));
+    }
+    // A/B: a second version of every clip with another caption style and hook card
+    const abOn = abVariants && launchMode === 'separate';
+    const enrichedSelectedClips = abOn
+      ? withSeries.flatMap(c => {
+          const altStyle = AB_ALT_STYLE[captionStyle] || 'beast_punch';
+          const altHook: HookIntroStyle = hookIntroStyle === 'teaser' ? 'quote' : 'teaser';
+          return [
+            { ...c, variant: 'A' },
+            {
+              ...c,
+              variant: 'B',
+              caption_style_override: altStyle,
+              hook_intro_text: buildHookText(c, altHook, hookIntroText, language),
+              title_suggestion: `${c.title_suggestion} (B)`,
+            },
+            // C: a different kind of opening altogether (cold open on the AI hook + news headline card)
+            {
+              ...c,
+              variant: 'C',
+              hook_style_override: hookIntroStyle === 'headline' ? 'quote' : 'headline',
+              cold_open_override: !coldOpen,
+              hook_intro_text: buildHookText(c, 'title', hookIntroText, language),
+              title_suggestion: `${c.title_suggestion} (C)`,
+            },
+          ];
+        })
+      : withSeries;
 
     onStartRender({
       aspectRatio,
       backgroundStyle,
       enableFaceTracking,
       streamerPreset,
+      safeZone: overrides?.safeZone ?? safeZone,
+      removePauses,
+      removeFillers,
+      punchZoom,
+      zoomStrength,
+      audioCleanup,
+      // A/B forces a hook card on variant B even when the hook intro is off (variant A keeps none)
+      hookIntroStyle: abOn && hookIntroStyle === 'off' ? 'teaser' : hookIntroStyle,
+      hookIntroSeconds,
+      coldOpen,
+      coldOpenSeconds,
+      smartTrim,
+      autoSplit,
+      smartSplit,
+      speakerColors,
+      speakerBadges,
+      speakerBadgeSide,
+      speakerBadgeY,
+      brollSource: aiBlocked ? 'library' : brollSource,
+      aiKeywords,
+      aiPunchZoom,
+      aiBroll,
+      aiSfx,
       facecamPosition,
       faceBox: faceBox?.found ? faceBox : undefined,
       titleText: enrichedSelectedClips.length === 1 ? formattedTitle : undefined,
@@ -1981,9 +2640,40 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       cropXPercent: isManualCropX ? manualCropX : undefined,
       subtitleYPercent: safeSubtitleY,
       subtitleOffsetSeconds,
+      subtitleSource,
       subtitlePositionMode,
       subtitleCenterYPercent: safeSubCenterY,
       selectedClips: enrichedSelectedClips,
+      gameplayCamsTop,
+      lyricsText: lyricsText.trim() || undefined,
+      censorProfanity,
+      translateCaptions: translateCaptions || undefined,
+      normalizeLoudness,
+      duckMusic,
+      handleEnabled: handleEnabled && Boolean(handleText.trim()),
+      handleText: handleText.trim(),
+      handleSize,
+      handleOpacity,
+      handleX,
+      handleY,
+      progressBar,
+      loopEnding,
+      firstFrameCover,
+      blurBystanders,
+      endQuestion,
+      hookVideoMode,
+      hookVideoProject,
+      hookVideoFile,
+      hookVideoMaxSec,
+      outroVideoProject,
+      outroVideoFile,
+      narrativeSeconds,
+      brandAccount,
+      endTeaser: endTeaser || seriesOn,
+      seriesMode: seriesOn,
+      autoCover,
+      abVariants: abOn,
+      transitionWhoosh: overrides?.transitionWhoosh,
       // Background Music
       bgmEnabled: !!bgmFilePath,
       bgmFilePath,
@@ -2011,10 +2701,73 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hardwareAccel,
       renderEngine: isMobileDevice() ? 'server' : ((hardwareAccel === 'browser_wasm' || hardwareAccel === 'client_gpu') ? 'client' : 'server'),
       // Multi-Segment Merged Highlight Video
-      renderMode,
-      compilationTitle: compilationTitle.trim() || undefined,
+      renderMode: launchMode,
+      compilationTitle: overrides?.compilationTitle || compilationTitle.trim() || undefined,
     });
   };
+
+  // One-click auto-finish: launch once the newly marked clips have synced into selectedClips.
+  const handleLaunchRef = useRef(handleLaunch);
+  useEffect(() => {
+    handleLaunchRef.current = handleLaunch;
+  });
+  const handledAutoLaunchRef = useRef(0);
+  useEffect(() => {
+    if (!autoLaunchToken || handledAutoLaunchRef.current === autoLaunchToken) return;
+    if (autoLaunchOverrides?.clips?.length) {
+      if (isRendering) return;
+      handledAutoLaunchRef.current = autoLaunchToken;
+      handleLaunchRef.current({ ...autoLaunchOverrides, safeZone: autoLaunchSafeZone, auto: true });
+      onAutoLaunchHandled?.();
+      return;
+    }
+    if (isRendering || selectedClips.length === 0) return;
+    const marked = new Set(markedClips.map(c => `${c.start_time}_${c.end_time}`));
+    const inSync = selectedClips.length === marked.size && selectedClips.every(c => marked.has(`${c.start_time}_${c.end_time}`));
+    if (!inSync) return;
+    handledAutoLaunchRef.current = autoLaunchToken;
+    // Render with the target platform's safe zone, then show it in the Studio controls too.
+    handleLaunchRef.current({ safeZone: autoLaunchSafeZone, auto: true });
+    if (autoLaunchSafeZone) queueMicrotask(() => setSafeZone(autoLaunchSafeZone));
+    onAutoLaunchHandled?.();
+  }, [autoLaunchToken, autoLaunchSafeZone, autoLaunchOverrides, selectedClips, markedClips, isRendering, onAutoLaunchHandled]);
+
+  const [historyTick, setHistoryTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setHistoryTick((n) => n + 1);
+    window.addEventListener('cheatclip-prefs-history', bump);
+    return () => window.removeEventListener('cheatclip-prefs-history', bump);
+  }, []);
+  const undoStudio = useCallback(() => { if (stepPrefsHistory(-1)) onRequestRemount?.(); }, [onRequestRemount]);
+  const redoStudio = useCallback(() => { if (stepPrefsHistory(1)) onRequestRemount?.(); }, [onRequestRemount]);
+  const undoRef = useRef({ undoStudio, redoStudio });
+  useEffect(() => { undoRef.current = { undoStudio, redoStudio }; });
+
+  // Keyboard: 1-6 switch Studio section, Cmd/Ctrl+Enter starts the render (only while the Studio is on screen)
+  const studioPaneRef = useRef<HTMLDivElement | null>(null);
+  const canLaunchRef = useRef(false);
+  useEffect(() => { canLaunchRef.current = !isRendering && batchProgress?.overall_status !== 'running' && batchProgress?.overall_status !== 'cancelling' && selectedClips.length > 0; });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!studioPaneRef.current?.offsetParent || document.querySelector('[role="dialog"], .modal-overlay')) return;
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        if (canLaunchRef.current) { e.preventDefault(); handleLaunchRef.current(); }
+        return;
+      }
+      if ((e.key === 'z' || e.key === 'Z') && (e.metaKey || e.ctrlKey) && !typing) {
+        e.preventDefault();
+        if (e.shiftKey) undoRef.current.redoStudio(); else undoRef.current.undoStudio();
+        return;
+      }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const n = Number(e.key);
+      if (n >= 1 && n <= STUDIO_SECTIONS.length) { e.preventDefault(); setStudioSection(STUDIO_SECTIONS[n - 1]); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <section id="clip-studio-section" className="clip-studio-page-section glass-panel">
@@ -2024,7 +2777,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
           <div>
             <div className="studio-title-badge-row">
               <h2 className="studio-main-heading" style={{ fontSize: '1.4rem', fontFamily: 'var(--font-mono)', fontWeight: 800 }}>
-                <span style={{ color: '#ff00ff' }}>&gt;_</span> {t.studio.heading}
+                {t.studio.heading}
               </h2>
             </div>
             <p className="studio-subtext">
@@ -2044,19 +2797,19 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 fontSize: '0.78rem',
                 fontWeight: 700,
                 fontFamily: 'var(--font-mono)',
-                background: 'rgba(255, 0, 255, 0.12)',
-                border: '1px solid #ff00ff',
-                color: '#ff00ff',
-                boxShadow: '0 0 10px rgba(255, 0, 255, 0.25)',
+                background: 'rgba(var(--primary-rgb), 0.12)',
+                border: '1px solid var(--primary)',
+                color: 'var(--primary)',
+                boxShadow: 'none',
                 cursor: 'pointer',
-                borderRadius: 0,
+                borderRadius: 'var(--radius)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '0.4rem'
               }}
             >
               <ArrowLeft size={14} />
-              <span>02 {(t.studio as any).backToClips || 'KEMBALI KE CLIPS'}</span>
+              <span>{(t.studio as any).backToClips || 'Kembali ke klip'}</span>
             </button>
           )}
           <button
@@ -2068,11 +2821,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               alignItems: 'center',
               gap: '0.4rem',
               padding: '0.45rem 0.85rem',
-              borderRadius: 0,
+              borderRadius: 'var(--radius)',
               fontSize: '0.78rem',
               fontWeight: 700,
               fontFamily: 'var(--font-mono)',
-              background: '#0d0d14',
+              background: 'var(--bg-input)',
               border: '1px solid #272238',
               color: 'var(--text-secondary)',
               cursor: 'pointer',
@@ -2086,13 +2839,18 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             onMouseLeave={e => {
               e.currentTarget.style.color = 'var(--text-secondary)';
               e.currentTarget.style.borderColor = '#272238';
-              e.currentTarget.style.background = '#0d0d14';
+              e.currentTarget.style.background = 'var(--bg-input)';
             }}
             title={t.studio.resetToDefaultsTooltip || 'Reset all settings to default values'}
           >
             <RotateCcw size={13} />
             <span>{t.studio.resetToDefaults || 'RESET TO DEFAULTS'}</span>
           </button>
+          <StylePresets prefsKey={STUDIO_PREFS_KEY} labels={t.studio.stylePresets} onApplied={() => onRequestRemount?.()} />
+          <span className="studio-undo" data-tick={historyTick}>
+            <button type="button" className="style-presets-btn" onClick={undoStudio} disabled={!prefsHistory.past.length && !prefsHistory.pending} title={t.studio.undo}>↶</button>
+            <button type="button" className="style-presets-btn" onClick={redoStudio} disabled={!prefsHistory.future.length} title={t.studio.redo}>↷</button>
+          </span>
 
           {/* Clip preview switcher */}
           {allClips.length > 1 && (
@@ -2121,8 +2879,17 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
       {/* Main Studio Grid: Controls (Left) + Real Image Live Preview (Right) */}
       <div className="studio-workspace-grid">
-        {/* Left Column: Interactive Controls */}
-        <div className="studio-controls-pane">
+        {/* Left Column: Interactive Controls, split into sections so the settings are not one endless page */}
+        <div className="studio-controls-pane" data-section={studioSection} ref={studioPaneRef}>
+          <nav className="studio-section-nav" role="tablist" aria-label={t.studio.sectionsLabel}>
+            {STUDIO_SECTIONS.map((sec) => (
+              <button key={sec} type="button" role="tab" aria-selected={studioSection === sec}
+                className={studioSection === sec ? 'is-active' : ''} onClick={() => setStudioSection(sec)}>
+                <span>{t.studio.sections[sec].title}</span>
+                <small>{t.studio.sections[sec].hint}</small>
+              </button>
+            ))}
+          </nav>
           {/* 1. Canvas & Inner Aspect Ratio */}
           <div className="studio-card-group group-canvas">
             <div className="group-header">
@@ -2130,7 +2897,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               <span className="group-badge">{t.studio.canvasBadge}</span>
             </div>
 
-            <div className="aspect-options-grid">
+            <div className="aspect-options-grid" style={isNewLayout(streamerPreset) ? { opacity: 0.4, pointerEvents: 'none' } : undefined} aria-disabled={isNewLayout(streamerPreset)}>
               <button
                 type="button"
                 className={`aspect-card-btn ${aspectRatio === '9:16' ? 'active' : ''}`}
@@ -2393,9 +3160,92 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               >
                 {t.studio.streamerPip}
               </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'two_speaker' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('two_speaker');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'two_speaker');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerTwoSpeaker}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'three_speaker' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('three_speaker');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'three_speaker');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerThreeSpeaker}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'four_speaker' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('four_speaker');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'four_speaker');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerFourSpeaker}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'screen_bubble' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('screen_bubble');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'screen_bubble');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerScreenBubble}
+              </button>
+              <button
+                type="button"
+                className={`streamer-btn ${streamerPreset === 'gameplay_speakers' ? 'active' : ''}`}
+                onClick={() => {
+                  setStreamerPreset('gameplay_speakers');
+                  const defaults = getDefaultPositions(aspectRatio, titleLineCount, 'gameplay_speakers');
+                  setTitleYPercent(defaults.titleY);
+                  setSubtitleYPercent(defaults.subtitleY);
+                  setIsCustomTitleY(false);
+                }}
+              >
+                {t.studio.streamerGameplay}
+              </button>
             </div>
 
-            {streamerPreset !== 'none' && (
+            {streamerPreset === 'gameplay_speakers' && (
+              <div className="gameplay-pos">
+                <span>{t.studio.gameplayCamsPos}</span>
+                <div className="toggle-pill-group" style={{ display: 'flex', gap: '0.35rem' }}>
+                  <button type="button" className={`pill-btn ${gameplayCamsTop ? 'active' : ''}`} onClick={() => setGameplayCamsTop(true)}>{t.studio.gameplayCamsTopLbl}</button>
+                  <button type="button" className={`pill-btn ${!gameplayCamsTop ? 'active' : ''}`} onClick={() => setGameplayCamsTop(false)}>{t.studio.gameplayCamsBottomLbl}</button>
+                </div>
+                <p className="safe-zone-hint">{t.studio.gameplayHint}</p>
+              </div>
+            )}
+
+            {isNewLayout(streamerPreset) && (
+              <p className="layout-hint">
+                {t.studio.layoutAspectLocked}
+                {!isFacecamPreset(streamerPreset) ? ` ${t.studio.layoutMultiSpeakerHint}` : ''}
+              </p>
+            )}
+
+            {isFacecamPreset(streamerPreset) && (
               <div className="streamer-facecam-position-wrap" style={{ marginTop: '0.85rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
                   <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
@@ -2432,6 +3282,336 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             )}
           </div>
 
+          {/* 3b. Platform safe zone */}
+          <div className="studio-card-group group-safe-zone">
+            <div className="group-header">
+              <span className="group-title">{t.studio.safeZoneTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {SAFE_ZONE_OPTIONS.map(opt => (
+                <button
+                  key={opt}
+                  type="button"
+                  className={`pill-btn ${safeZone === opt ? 'active' : ''}`}
+                  onClick={() => setSafeZone(opt)}
+                >
+                  {{
+                    off: t.studio.safeZoneOff,
+                    tiktok: t.studio.safeZoneTiktok,
+                    reels: t.studio.safeZoneReels,
+                    shorts: t.studio.safeZoneShorts,
+                    universal: t.studio.safeZoneUniversal,
+                  }[opt]}
+                </button>
+              ))}
+            </div>
+            <p className="safe-zone-hint">{t.studio.safeZoneHint}</p>
+          </div>
+
+          {/* 3a. Caption language & text: lyrics, profanity, translation */}
+          <div className="studio-card-group group-captext">
+            <div className="group-header">
+              <span className="group-title">{t.studio.capTextTitle}</span>
+            </div>
+            <div className="captext-row">
+              <span>{t.studio.translateLabel}</span>
+              <select value={translateCaptions} onChange={(e) => setTranslateCaptions(e.target.value)}>
+                <option value="">{t.studio.translateOff}</option>
+                <option value="en">English</option>
+                <option value="id">Bahasa Indonesia</option>
+                <option value="ms">Bahasa Melayu</option>
+                <option value="es">Español</option>
+                <option value="ar">العربية</option>
+                <option value="ja">日本語</option>
+              </select>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.5rem' }}>
+              <button type="button" className={`pill-btn ${censorProfanity ? 'active' : ''}`} onClick={() => setCensorProfanity(v => !v)} title={t.studio.censorHint}>
+                {t.studio.censor}
+              </button>
+            </div>
+            <label className="captext-lyrics">
+              <span>{t.studio.lyricsLabel}</span>
+              <textarea rows={4} value={lyricsText} onChange={(e) => setLyricsText(e.target.value)} placeholder={t.studio.lyricsPlaceholder} />
+            </label>
+            <p className="safe-zone-hint">{t.studio.capTextHint}</p>
+          </div>
+
+          {/* 3b0. Subtitle editor: fix misheard words once, remembered for every clip */}
+          <div className="studio-card-group group-subfix">
+            <div className="group-header">
+              <span className="group-title">{t.studio.subFixTitle}</span>
+            </div>
+            <p className="safe-zone-hint">{t.studio.subFixHint}</p>
+            {clipRawWords.length > 0 ? (
+              <div className="subfix-words">
+                {clipRawWords.map((w, i) => {
+                  const inSel = fixSel && i >= fixSel.a && i <= fixSel.b;
+                  return (
+                    <button key={i} type="button" className={`subfix-word ${inSel ? 'is-sel' : ''}`} onClick={() => selectFixWord(i)}>
+                      {w.text}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="safe-zone-hint">{t.studio.subFixNoClip}</p>
+            )}
+            {fixSel && (
+              <div className="subfix-edit">
+                <span>“{clipRawWords.slice(fixSel.a, fixSel.b + 1).map((w) => w.text).join(' ')}” →</span>
+                <input value={fixText} onChange={(e) => setFixText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveFix(); }} autoFocus />
+                <button type="button" className="pill-btn active" onClick={saveFix}>{t.studio.subFixSave}</button>
+                <button type="button" className="pill-btn" onClick={() => setFixSel(null)}>×</button>
+              </div>
+            )}
+            {Object.keys(getWordFixes()).length > 0 && (
+              <div className="subfix-list" data-v={wordFixVersion}>
+                {Object.entries(getWordFixes()).map(([from, to]) => (
+                  <span key={from} className="subfix-chip">
+                    {from} → <b>{to}</b>
+                    <button type="button" onClick={() => { removeWordFix(from); setWordFixVersion((v) => v + 1); }}>×</button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3b1. AI effects: the AI picks keywords, the punchline and things to illustrate (server render) */}
+          <div className="studio-card-group group-ai-effects">
+            <div className="group-header">
+              <span className="group-title">{t.studio.aiEffectsTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${aiKeywords ? 'active' : ''}`} onClick={() => setAiKeywords(v => !v)} title={t.studio.aiKeywordsHint}>
+                {t.studio.aiKeywords}
+              </button>
+              <button type="button" className={`pill-btn ${aiPunchZoom ? 'active' : ''}`} onClick={() => setAiPunchZoom(v => !v)} title={t.studio.aiPunchZoomHint}>
+                {t.studio.aiPunchZoom}
+              </button>
+              <button type="button" className={`pill-btn ${aiSfx ? 'active' : ''}`} onClick={() => setAiSfx(v => !v)} title={t.studio.aiSfxHint}>
+                {t.studio.aiSfx}
+              </button>
+              <button type="button" className={`pill-btn ${aiBroll ? 'active' : ''}`} onClick={() => setAiBroll(v => !v)} title={t.studio.aiBrollHint}>
+                {t.studio.aiBroll}
+              </button>
+            </div>
+            {aiBroll && (
+              <div className="broll-source">
+                <span className="broll-source-label">{t.studio.brollSourceLabel}</span>
+                <div className="toggle-pill-group" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                  {(['library', 'ai', 'both'] as const).map((src) => (
+                    <button key={src} type="button" className={`pill-btn ${brollSource === src ? 'active' : ''}`} onClick={() => setBrollSource(src)}>
+                      {t.studio.brollSources[src]}
+                    </button>
+                  ))}
+                </div>
+                {brollSource !== 'ai' && <BrollLibraryPanel labels={t.studio.brollLibrary} />}
+              </div>
+            )}
+            <p className="safe-zone-hint">{aiBroll ? (brollSource === 'library' ? t.studio.brollLibraryNote : t.studio.aiBrollNote) : t.studio.aiEffectsHint}</p>
+          </div>
+
+          {/* 3b1b. Finishing: progress bar, end teaser, series, cover, A/B (server render) */}
+          <div className="studio-card-group group-finishing">
+            <div className="group-header">
+              <span className="group-title">{t.studio.finishingTitle}</span>
+            </div>
+            <BrandPicker value={brandAccount} labels={t.studio.brandPicker} onChange={setBrandAccount} />
+            <OutroPicker labels={t.studio.outro} project={outroVideoProject} file={outroVideoFile}
+              required={Boolean(getActivePreset()?.requireOutro)}
+              onChange={(p) => { if (p.project !== undefined) setOutroVideoProject(p.project); if (p.file !== undefined) setOutroVideoFile(p.file); }} />
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${progressBar ? 'active' : ''}`} onClick={() => setProgressBar(v => !v)} title={t.studio.progressBarHint}>{t.studio.progressBar}</button>
+              <button type="button" className={`pill-btn ${loopEnding ? 'active' : ''}`} onClick={() => setLoopEnding(v => !v)} title={t.studio.loopEndingHint}>{t.studio.loopEnding}</button>
+              <button type="button" className={`pill-btn ${firstFrameCover ? 'active' : ''}`} onClick={() => setFirstFrameCover(v => !v)} title={t.studio.firstFrameCoverHint}>{t.studio.firstFrameCover}</button>
+              <button type="button" className={`pill-btn ${endQuestion ? 'active' : ''}`} onClick={() => setEndQuestion(v => !v)} title={t.studio.endQuestionHint}>{t.studio.endQuestion}</button>
+              <button type="button" className={`pill-btn ${blurBystanders ? 'active' : ''}`} onClick={() => setBlurBystanders(v => !v)} title={t.studio.blurBystandersHint}>{t.studio.blurBystanders}</button>
+              <button type="button" className={`pill-btn ${endTeaser ? 'active' : ''}`} onClick={() => setEndTeaser(v => !v)} title={t.studio.endTeaserHint}>{t.studio.endTeaser}</button>
+              <button type="button" className={`pill-btn ${seriesMode ? 'active' : ''}`} onClick={() => setSeriesMode(v => !v)} title={t.studio.seriesModeHint}>{t.studio.seriesMode}</button>
+              <button type="button" className={`pill-btn ${autoCover ? 'active' : ''}`} onClick={() => setAutoCover(v => !v)} title={t.studio.autoCoverHint}>{t.studio.autoCover}</button>
+              <button type="button" className={`pill-btn ${abVariants ? 'active' : ''}`} onClick={() => setAbVariants(v => !v)} title={t.studio.abVariantsHint}>{t.studio.abVariants}</button>
+              <button type="button" className={`pill-btn ${varyTemplates ? 'active' : ''}`} onClick={() => setVaryTemplates(v => !v)} title={t.studio.varyTemplatesHint}>{t.studio.varyTemplates}</button>
+            </div>
+            <p className="safe-zone-hint">{seriesMode ? t.studio.seriesModeHint : abVariants ? t.studio.abVariantsHint : t.studio.finishingHint}</p>
+          </div>
+
+          {/* 3b2. Speakers: optional "who is talking" badge with a face photo and a name */}
+          <div className="studio-card-group group-shot-layout">
+            {currentPreviewClip && videoId && aspectRatio === '9:16' && (
+              <ShotLayoutEditor key={previewShotsKey} videoId={videoId} start={clipStart} end={clipEnd}
+                shots={activePreviewShots} speakers={previewShots.key === previewShotsKey ? previewShots.speakers : []}
+                labels={t.studio.shotLayout}
+                onChange={() => setShotLayoutsRev((r) => r + 1)}
+                onSeek={(local) => {
+                  const tAbs = clipStart + local;
+                  if (directVideoRef.current) directVideoRef.current.currentTime = tAbs;
+                  else previewPlayerRef.current?.seekTo?.(tAbs, true);
+                  setCurrentTime(tAbs);
+                }} />
+            )}
+          </div>
+
+          <div className="studio-card-group group-speakers">
+            <div className="group-header">
+              <span className="group-title">{t.studio.speakersTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${speakerBadges ? 'active' : ''}`} onClick={() => setSpeakerBadges(v => !v)} title={t.studio.speakerBadgesHint}>
+                {t.studio.speakerBadges}
+              </button>
+            </div>
+            {speakerBadges && (
+              <div className="speaker-badge-pos">
+                <div className="toggle-pill-group" style={{ display: 'flex', gap: '0.35rem' }}>
+                  <button type="button" className={`pill-btn ${speakerBadgeSide === 'left' ? 'active' : ''}`} onClick={() => setSpeakerBadgeSide('left')}>{t.studio.badgeLeft}</button>
+                  <button type="button" className={`pill-btn ${speakerBadgeSide === 'right' ? 'active' : ''}`} onClick={() => setSpeakerBadgeSide('right')}>{t.studio.badgeRight}</button>
+                </div>
+                <label className="speaker-badge-y">
+                  <span>{t.studio.badgeHeight}: {Math.round(speakerBadgeY)}%</span>
+                  <input type="range" min={5} max={80} step={0.5} value={speakerBadgeY} onChange={(e) => setSpeakerBadgeY(Number(e.target.value))} />
+                </label>
+              </div>
+            )}
+            {speakerBadges && (
+              previewSpeakers.length >= 2 ? (
+                <div className="speaker-list">
+                  {previewSpeakers.map((sp) => (
+                    <label key={sp.id} className="speaker-row">
+                      <img src={sp.photo || undefined} alt="" className="speaker-photo" />
+                      <input
+                        type="text"
+                        maxLength={32}
+                        className="speaker-name-input"
+                        placeholder={t.studio.speakerNamePlaceholder}
+                        value={speakerName(sp)}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setSpeakerNameDrafts((d) => ({ ...d, [String(sp.id) + previewShotsKey]: v }));
+                          setProfileName(sp.sig, v, sp.emb);
+                        }}
+                      />
+                    </label>
+                  ))}
+                  <p className="safe-zone-hint">{t.studio.speakerNamesHint}</p>
+                </div>
+              ) : (
+                <p className="safe-zone-hint">{t.studio.speakersNoneYet}</p>
+              )
+            )}
+          </div>
+
+          {/* 3c. Editing: jump cuts, punch-in zoom, audio cleanup (server render only) */}
+          <div className="studio-card-group group-editing">
+            <div className="group-header">
+              <span className="group-title">{t.studio.editingTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${smartTrim ? 'active' : ''}`} onClick={() => setSmartTrim(v => !v)} title={t.studio.smartTrimHint}>
+                {t.studio.smartTrim}
+              </button>
+              <button type="button" className={`pill-btn ${autoSplit ? 'active' : ''}`} onClick={() => setAutoSplit(v => !v)} title={t.studio.autoSplitHint}>
+                {t.studio.autoSplit}
+              </button>
+              <button type="button" className={`pill-btn ${smartSplit ? 'active' : ''}`} onClick={() => setSmartSplit(v => !v)} title={t.studio.smartSplitHint}>
+                {t.studio.smartSplit}
+              </button>
+              <button type="button" className={`pill-btn ${speakerColors ? 'active' : ''}`} onClick={() => setSpeakerColors(v => !v)} title={t.studio.speakerColorsHint}>
+                {t.studio.speakerColors}
+              </button>
+              <button type="button" className={`pill-btn ${removePauses ? 'active' : ''}`} onClick={() => setRemovePauses(v => !v)}>
+                {t.studio.removePauses}
+              </button>
+              <button type="button" className={`pill-btn ${removeFillers ? 'active' : ''}`} onClick={() => setRemoveFillers(v => !v)}>
+                {t.studio.removeFillers}
+              </button>
+              <button type="button" className={`pill-btn ${punchZoom ? 'active' : ''}`} onClick={() => setPunchZoom(v => !v)} disabled={streamerPreset !== 'none'}>
+                {t.studio.punchZoom}
+              </button>
+            </div>
+            {punchZoom && streamerPreset === 'none' && (
+              <label className="editing-slider">
+                <span>{t.studio.zoomStrength}: {Math.round((zoomStrength - 1) * 100)}%</span>
+                <input type="range" min={1.05} max={1.3} step={0.01} value={zoomStrength} onChange={e => setZoomStrength(Number(e.target.value))} />
+              </label>
+            )}
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.5rem' }}>
+              <span className="group-title" style={{ width: '100%' }}>{t.studio.audioCleanupTitle}</span>
+              {(['off', 'light', 'strong'] as AudioCleanupLevel[]).map(lvl => (
+                <button key={lvl} type="button" className={`pill-btn ${audioCleanup === lvl ? 'active' : ''}`} onClick={() => setAudioCleanup(lvl)}>
+                  {{ off: t.studio.audioCleanupOff, light: t.studio.audioCleanupLight, strong: t.studio.audioCleanupStrong }[lvl]}
+                </button>
+              ))}
+            </div>
+            <p className="safe-zone-hint">{t.studio.editingHint}</p>
+          </div>
+
+          {/* 3d. Hook intro: big text card + cold open (server renderer) */}
+          <div className="studio-card-group group-hook-intro">
+            <div className="group-header">
+              <span className="group-title">{t.hookIntro.title}</span>
+            </div>
+            <HookLibraryPanel labels={t.studio.hookLibrary} mode={hookVideoMode} project={hookVideoProject} file={hookVideoFile} maxSec={hookVideoMaxSec}
+              onChange={(p) => {
+                if (p.mode !== undefined) setHookVideoMode(p.mode);
+                if (p.project !== undefined) setHookVideoProject(p.project);
+                if (p.file !== undefined) setHookVideoFile(p.file);
+                if (p.maxSec !== undefined) setHookVideoMaxSec(p.maxSec);
+              }} />
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {HOOK_INTRO_STYLES.map(st => (
+                <button key={st} type="button" className={`pill-btn ${hookIntroStyle === st ? 'active' : ''}`} onClick={() => setHookIntroStyle(st)}>
+                  {t.hookIntro.styles[st]}
+                </button>
+              ))}
+            </div>
+            {hookIntroStyle === 'custom' && (
+              <input
+                type="text"
+                className="form-input"
+                style={{ marginTop: '0.5rem' }}
+                maxLength={60}
+                value={hookIntroText}
+                placeholder={t.hookIntro.customPlaceholder}
+                onChange={e => setHookIntroText(e.target.value)}
+              />
+            )}
+            {hookIntroStyle !== 'off' && (
+              <>
+                <p className="safe-zone-hint">
+                  {t.hookIntro.previewLabel}: <strong>{currentPreviewClip ? (buildHookText(currentPreviewClip, hookIntroStyle, hookIntroText, language) || '—') : '—'}</strong>
+                </p>
+                {hookIntroStyle === 'narrative' ? (
+                  <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                    <span className="safe-zone-hint" style={{ margin: 0 }}>{t.hookIntro.duration}:</span>
+                    {[0, 3, 5, 8].map((sec) => (
+                      <button key={sec} type="button" className={`pill-btn ${narrativeSeconds === sec ? 'active' : ''}`} onClick={() => setNarrativeSeconds(sec)}>
+                        {sec === 0 ? t.hookIntro.wholeClip : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <label className="editing-slider">
+                    <span>{t.hookIntro.duration}: {hookIntroSeconds.toFixed(1)}s</span>
+                    <input type="range" min={1.5} max={4} step={0.5} value={hookIntroSeconds} onChange={e => setHookIntroSeconds(Number(e.target.value))} />
+                  </label>
+                )}
+              </>
+            )}
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.6rem' }}>
+              <button type="button" className={`pill-btn ${coldOpen ? 'active' : ''}`} onClick={() => setColdOpen(v => !v)}>
+                {t.hookIntro.coldOpen}
+              </button>
+            </div>
+            {coldOpen && (
+              <label className="editing-slider">
+                <span>{t.hookIntro.coldOpenLength}: {coldOpenSeconds.toFixed(1)}s</span>
+                <input type="range" min={1.5} max={4} step={0.5} value={coldOpenSeconds} onChange={e => setColdOpenSeconds(Number(e.target.value))} />
+              </label>
+            )}
+            <p className="safe-zone-hint">{t.hookIntro.hint}</p>
+          </div>
+
           {/* 4. Title / Hook Banner */}
           <div className="studio-card-group group-title-banner">
             <div className="group-header">
@@ -2459,7 +3639,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
             {titlePosition === 'none' && (
               <div className="subtitles-disabled-notice-box" style={{ marginBottom: '0.75rem' }}>
-                <span>[!] {t.studio.titleDisabledNotice || "Headline hook & title banner are disabled. Live preview and final export will have no hook banner."}</span>
+                <span>{t.studio.titleDisabledNotice || "Headline hook & title banner are disabled. Live preview and final export will have no hook banner."}</span>
               </div>
             )}
 
@@ -2614,7 +3794,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         }}
                       >
                         {font.name}
-                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>[*]</span>}
+                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>•</span>}
                       </button>
                     ))}
                   </div>
@@ -2655,7 +3835,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       disabled={isUploadingFont}
                     />
                     <span className="font-dropzone-icon">
-                      {isUploadingFont ? '[...]' : isTitleFontDragging ? 'v' : '[+]'}
+                      {isUploadingFont ? '…' : isTitleFontDragging ? '↓' : '+'}
                     </span>
                     <div className="font-dropzone-text">
                       <span className="font-dropzone-title">
@@ -2946,7 +4126,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
             {captionStyle === 'none' && (
               <div className="subtitles-disabled-notice-box" style={{ marginBottom: '0.75rem' }}>
-                <span>[!] {t.studio.subtitlesDisabledNotice}</span>
+                <span>{t.studio.subtitlesDisabledNotice}</span>
               </div>
             )}
 
@@ -3051,6 +4231,62 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
 
               <button
                 type="button"
+                className={`caption-style-card dynamic-minimal ${captionStyle === 'dynamic_minimal' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('dynamic_minimal');
+                  setLastActiveCaptionStyle('dynamic_minimal');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="dm-word">{t.studio.styleDynamicMinimal}</span>
+                </div>
+                <span className="caption-style-sub">{t.studio.styleDynamicMinimalSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card pill-box ${captionStyle === 'pill_box' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('pill_box');
+                  setLastActiveCaptionStyle('pill_box');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="pb-pill">{t.studio.stylePillBox}</span>
+                </div>
+                <span className="caption-style-sub">{t.studio.stylePillBoxSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card typewriter ${captionStyle === 'typewriter' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('typewriter');
+                  setLastActiveCaptionStyle('typewriter');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="tw-text">{t.studio.styleTypewriter}<span className="tw-caret">|</span></span>
+                </div>
+                <span className="caption-style-sub">{t.studio.styleTypewriterSub}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`caption-style-card quiet-lowercase ${captionStyle === 'quiet_lowercase' ? 'active' : ''}`}
+                onClick={() => {
+                  setCaptionStyle('quiet_lowercase');
+                  setLastActiveCaptionStyle('quiet_lowercase');
+                }}
+              >
+                <div className="caption-preview-text">
+                  <span className="ql-text">{t.studio.styleQuietLowercase}</span>
+                </div>
+                <span className="caption-style-sub">{t.studio.styleQuietLowercaseSub}</span>
+              </button>
+
+              <button
+                type="button"
                 className={`caption-style-card none ${captionStyle === 'none' ? 'active' : ''}`}
                 onClick={() => setCaptionStyle('none')}
               >
@@ -3089,7 +4325,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         }}
                       >
                         {font.name}
-                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>[*]</span>}
+                        {font.is_custom && <span style={{ marginLeft: '4px', fontSize: '0.62rem', opacity: 0.85, color: '#fbbf24' }}>•</span>}
                       </button>
                     ))}
                   </div>
@@ -3130,7 +4366,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       disabled={isUploadingFont}
                     />
                     <span className="font-dropzone-icon">
-                      {isUploadingFont ? '[...]' : isSubFontDragging ? 'v' : '[+]'}
+                      {isUploadingFont ? '…' : isSubFontDragging ? '↓' : '+'}
                     </span>
                     <div className="font-dropzone-text">
                       <span className="font-dropzone-title">
@@ -3342,7 +4578,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   <div className="studio-sub-toggle" style={{ marginTop: '0.75rem', flexDirection: 'column', alignItems: 'stretch' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
                       <span className="sub-toggle-label" style={{ margin: 0 }}>
-                        {t.studio.subYCenterLabel || "> Subtitle Center Vertical Position:"}
+                        {t.studio.subYCenterLabel || "Subtitle center vertical position:"}
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <span className="badge" style={{ fontSize: '0.74rem', padding: '0.15rem 0.45rem' }}>
@@ -3404,6 +4640,24 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* Word timing source: Whisper per clip (default) or the video's own captions */}
+                <div className="studio-sub-toggle" style={{ marginTop: '0.85rem', flexDirection: 'column', alignItems: 'stretch' }}>
+                  <span className="sub-toggle-label" style={{ margin: 0, marginBottom: '0.4rem' }}>
+                    {t.studio.subtitleSourceLabel}
+                  </span>
+                  <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    <button type="button" className={`pill-btn ${subtitleSource === 'whisper' ? 'active' : ''}`} onClick={() => setSubtitleSource('whisper')} title={t.studio.subtitleSourceWhisperHint}>
+                      {t.studio.subtitleSourceWhisper}
+                    </button>
+                    <button type="button" className={`pill-btn ${subtitleSource === 'captions' ? 'active' : ''}`} onClick={() => setSubtitleSource('captions')} title={t.studio.subtitleSourceCaptionsHint}>
+                      {t.studio.subtitleSourceCaptions}
+                    </button>
+                  </div>
+                  <div style={{ marginTop: '0.35rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    {subtitleSource === 'captions' ? t.studio.subtitleSourceCaptionsHint : t.studio.subtitleSourceWhisperHint}
+                  </div>
+                </div>
 
                 {/* Subtitle Audio Sync Offset (Nudge Earlier / Later) */}
                 <div className="studio-sub-toggle" style={{ marginTop: '0.85rem', flexDirection: 'column', alignItems: 'stretch' }}>
@@ -3836,6 +5090,49 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             </div>
           </div>
 
+          {/* 7b. Loudness & ducking */}
+          <div className="studio-card-group group-loudness">
+            <div className="group-header">
+              <span className="group-title">{t.studio.loudnessTitle}</span>
+            </div>
+            <div className="toggle-pill-group" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <button type="button" className={`pill-btn ${normalizeLoudness ? 'active' : ''}`} onClick={() => setNormalizeLoudness(v => !v)} title={t.studio.loudnessHint}>
+                {t.studio.loudness}
+              </button>
+              <button type="button" className={`pill-btn ${duckMusic ? 'active' : ''}`} onClick={() => setDuckMusic(v => !v)} title={t.studio.duckHint}>
+                {t.studio.duck}
+              </button>
+            </div>
+            <p className="safe-zone-hint">{t.studio.loudnessNote}</p>
+          </div>
+
+          {/* 8a. Text handle (@account), separate from the logo / watermark so both can show together */}
+          <div className="studio-card-group group-handle">
+            <div className="group-header" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <span className="group-title" style={{ margin: 0 }}>{t.studio.handleTitle}</span>
+              <input type="checkbox" checked={handleEnabled} onChange={(e) => setHandleEnabled(e.target.checked)}
+                style={{ accentColor: 'var(--primary)', width: '15px', height: '15px', cursor: 'pointer', margin: 0 }} />
+            </div>
+            {handleEnabled && (
+              <div className="handle-controls">
+                <input type="text" className="studio-title-input" placeholder="@akunmu" value={handleText} maxLength={40}
+                  onChange={(e) => setHandleText(e.target.value)} style={{ fontSize: '0.85rem', padding: '0.55rem 0.8rem' }} />
+                {([
+                  [t.studio.handleSize, handleSize, setHandleSize, 20, 120, 'px'],
+                  [t.studio.watermarkOpacityLabel, handleOpacity, setHandleOpacity, 10, 100, '%'],
+                  [t.studio.handleX, handleX, setHandleX, 5, 95, '%'],
+                  [t.studio.handleY, handleY, setHandleY, 3, 97, '%'],
+                ] as [string, number, (v: number) => void, number, number, string][]).map(([label, val, set, min, max, unit]) => (
+                  <label key={label} className="handle-slider">
+                    <span>{label}: {Math.round(val)}{unit}</span>
+                    <input type="range" min={min} max={max} step={1} value={val} onChange={(e) => set(Number(e.target.value))} />
+                  </label>
+                ))}
+                <p className="safe-zone-hint">{t.studio.handleHint}</p>
+              </div>
+            )}
+          </div>
+
           {/* 8. Video Watermark Branding */}
           <div className="studio-card-group group-watermark" style={!watermarkEnabled ? { padding: '1rem 1.4rem' } : undefined}>
             <div className="group-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: watermarkEnabled ? '0.85rem' : 0 }}>
@@ -4126,6 +5423,26 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
           </div>
 
           {/* Video File Name Option */}
+          <div className="studio-card-group group-algo">
+            <AlgoCheckPanel
+              labels={t.studio.algoCheck}
+              initialPlatform={toAlgoPlatform(postPlatform)}
+              input={{
+                aspectRatio, backgroundStyle, streamerPreset, safeZone, captionStyle, hookIntroStyle, coldOpen, smartTrim,
+                removePauses, aiKeywords, aiPunchZoom, aiBroll, aiSfx, punchZoom, speakerBadges, progressBar, varyTemplates, loopEnding, firstFrameCover,
+                normalizeLoudness, originalAudioVolume, watermarkEnabled,
+                durations: selectedClips.map((c) => c.end_time - c.start_time),
+              }}
+              onApply={(patch) => {
+                try {
+                  const cur = JSON.parse(localStorage.getItem(STUDIO_PREFS_KEY) || '{}');
+                  localStorage.setItem(STUDIO_PREFS_KEY, JSON.stringify({ ...cur, ...patch }));
+                } catch { return; }
+                onRequestRemount?.();
+              }}
+            />
+          </div>
+
           <div className="studio-card-group group-filename">
             <div className="group-header">
               <span className="group-title">{t.studio.fileNameTitle}</span>
@@ -4349,7 +5666,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               <div className="compilation-config-card">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
                   <label className="compilation-label" style={{ margin: 0, fontWeight: 500, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    <span>[+] {t.studio.compilationHookLabel}</span>
+                    <span>{t.studio.compilationHookLabel}</span>
                   </label>
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 400 }}>
                     {t.studio.fileNameBadge || 'Optional'}
@@ -4489,6 +5806,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         ? t.studio.hwAmf
                         : hardwareAccel === 'qsv'
                         ? t.studio.hwQsv
+                        : hardwareAccel === 'videotoolbox'
+                        ? 'Apple VideoToolbox'
                         : t.studio.hwCpu}
                     </span>
                     <span className="hw-trigger-status-pill">
@@ -4504,6 +5823,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         ? (hardwareInfo?.support?.amf ? (isLocalEnvironment() && hardwareInfo?.recommended === 'amf' ? '[Default: AMF GPU]' : `[${t.studio.hwSupportedPill}]`) : `[${t.studio.hwUnavailablePill}]`)
                         : hardwareAccel === 'qsv'
                         ? (hardwareInfo?.support?.qsv ? (isLocalEnvironment() && hardwareInfo?.recommended === 'qsv' ? '[Default: QSV GPU]' : `[${t.studio.hwSupportedPill}]`) : `[${t.studio.hwUnavailablePill}]`)
+                        : hardwareAccel === 'videotoolbox'
+                        ? (hardwareInfo?.support?.videotoolbox ? 'Mac GPU' : `[${t.studio.hwUnavailablePill}]`)
                         : `[${t.studio.hwSupportedPill}]`}
                     </span>
                   </div>
@@ -4580,6 +5901,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         disabled: Boolean(hardwareInfo?.support && !hardwareInfo.support.qsv),
                       },
                       {
+                        value: 'videotoolbox' as HardwareAccelOption,
+                        badge: 'MAC',
+                        title: 'Apple VideoToolbox',
+                        desc: 'Mac GPU hardware encoding (server renderer)',
+                        status: isLocalEnvironment() && hardwareInfo?.recommended === 'videotoolbox' ? `Default (${t.studio.hwSupportedPill})` : (hardwareInfo?.support?.videotoolbox ? t.studio.hwSupportedPill : t.studio.hwUnavailablePill),
+                        isReady: Boolean(hardwareInfo?.support?.videotoolbox),
+                        disabled: !hardwareInfo?.support?.videotoolbox,
+                      },
+                      {
                         value: 'cpu' as HardwareAccelOption,
                         badge: 'CPU',
                         title: t.studio.hwCpu,
@@ -4644,6 +5974,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     ? t.studio.hwAmfDesc
                     : hardwareAccel === 'qsv'
                     ? t.studio.hwQsvDesc
+                    : hardwareAccel === 'videotoolbox'
+                    ? 'Mac GPU (VideoToolbox) hardware encoding on the server renderer · supports every editing feature'
                     : t.studio.hwCpuDesc}
                 </span>
               </div>
@@ -4684,7 +6016,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               >
                 {backgroundStyle === 'blurred' && aspectRatio !== '9:16' && aspectRatio !== '16:9_landscape' && (
                   <div className="ambient-blur-backdrop" style={{ overflow: 'hidden' }}>
-                    {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || videoId?.startsWith('gdrive_')) ? (
+                    {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')) ? (
                       <video
                         ref={ambientVideoRef}
                         src={videoUrl ? encodeURI(videoUrl) : `/api/video/${encodeURIComponent(videoId || '')}`}
@@ -4763,11 +6095,40 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     </>
                   )}
 
+                  {/* Schematic overlay for the podcast / screen layouts (exact geometry is applied at render time) */}
+                  {isNewLayout(streamerPreset) && !previewDrawsShots && (
+                    <div className="layout-schematic" aria-hidden="true">
+                      {streamerPreset === 'two_speaker' && [0, 1].map(i => (
+                        <div key={i} className="layout-tile" style={{ top: `${i * 50}%`, left: 0, width: '100%', height: '50%' }}>SPEAKER {i + 1}</div>
+                      ))}
+                      {streamerPreset === 'three_speaker' && [0, 1, 2].map(i => (
+                        <div key={i} className="layout-tile" style={{ top: `${(i * 100) / 3}%`, left: 0, width: '100%', height: `${100 / 3}%` }}>SPEAKER {i + 1}</div>
+                      ))}
+                      {streamerPreset === 'four_speaker' && [0, 1, 2, 3].map(i => (
+                        <div key={i} className="layout-tile" style={{ top: `${Math.floor(i / 2) * 50}%`, left: `${(i % 2) * 50}%`, width: '50%', height: '50%' }}>SPEAKER {i + 1}</div>
+                      ))}
+                      {streamerPreset === 'gameplay_speakers' && (
+                        <>
+                          <div className="layout-tile" style={{ top: gameplayCamsTop ? 0 : '50%', left: 0, width: '50%', height: '50%' }}>SPEAKER 1</div>
+                          <div className="layout-tile" style={{ top: gameplayCamsTop ? 0 : '50%', left: '50%', width: '50%', height: '50%' }}>SPEAKER 2</div>
+                          <div className="layout-tile" style={{ top: gameplayCamsTop ? '50%' : 0, left: 0, width: '100%', height: '50%' }}>GAMEPLAY</div>
+                        </>
+                      )}
+                      {streamerPreset === 'screen_bubble' && (
+                        <>
+                          <div className="layout-tile" style={{ top: '20.8%', left: 0, width: '100%', height: '31.7%' }}>SCREEN</div>
+                          <div className="layout-tile layout-bubble" style={{ top: '55.2%', left: '27.8%', width: '44.4%', height: '25%' }}>FACE</div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   {/* Content scaled by aspect ratio with real playable video */}
                   <div className={`wireframe-content-box aspect-${aspectRatio.replace(':', '').replace('_', '')} ${streamerPreset === 'split_top_cam' ? 'split-mode' : ''}`}>
                     <div className="wireframe-content-inner">
                       {/* HTML5 or YouTube Player slot - ALWAYS STABLY MOUNTED */}
-                      {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || videoId?.startsWith('gdrive_')) ? (
+                      {videoUrl && (videoUrl.endsWith('.mp4') || videoUrl.endsWith('.webm') || videoUrl.endsWith('.mov') || videoUrl.endsWith('.mkv') || videoUrl.includes('/api/video') || videoUrl.startsWith('blob:') || videoId?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(videoId ?? '')) ? (
+                        <>
                         <video
                           ref={directVideoRef}
                           src={videoUrl ? encodeURI(videoUrl) : `/api/video/${encodeURIComponent(videoId || '')}`}
@@ -4790,7 +6151,8 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                             height: '100%',
                             objectFit: isLandscape || aspectRatio === '16:9' ? 'contain' : 'cover',
                             objectPosition: isLandscape ? 'center center' : `${previewCropPercent}% 50%`,
-                            transition: 'object-position 0.3s ease-out'
+                            transition: followsShots ? 'transform 0.12s ease-out' : 'object-position 0.3s ease-out, transform 0.12s ease-out',
+                            transform: previewPunch ? 'scale(1.28)' : 'none',
                           }}
                           onTimeUpdate={(e) => {
                             setCurrentTime(e.currentTarget.currentTime);
@@ -4818,6 +6180,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                             }
                           }}
                         />
+                        {previewDrawsShots && (
+                          <ShotFramePreview videoRef={directVideoRef} shots={framedPreviewShots} clipStart={clipStart}
+                            style={{ transform: previewPunch ? 'scale(1.28)' : 'none', transition: 'transform 0.12s ease-out' }} />
+                        )}
+                        </>
                       ) : isTwitch ? (
                         <div
                           id="studio-preview-twitch-container"
@@ -4836,9 +6203,12 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                           className="studio-yt-embed-slot"
                           style={{
                             opacity: playerReady ? 1 : 0,
-                            transition: 'opacity 0.25s ease',
                             ['--preview-crop-pct' as any]: previewCropPercent,
+                            transform: previewPunch ? 'scale(1.28)' : 'none',
+                            transformOrigin: '50% 42%',
+                            transition: 'opacity 0.25s ease, transform 0.12s ease-out',
                           }}
+                          data-follow-shots={followsShots ? 'true' : undefined}
                         >
                           <div id="studio-yt-iframe-slot"></div>
                         </div>
@@ -4867,7 +6237,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                             </svg>
                             <span className="pip-skeleton-text">CAM</span>
                           </div>
-                          <div className="wireframe-pip-badge">[*] CAM</div>
+                          <div className="wireframe-pip-badge">CAM</div>
                         </div>
                       )}
 
@@ -4891,8 +6261,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   // video_engine.py auto-downscales font size if any line exceeds max safe canvas width (canvas_w - 70).
                   // In preview, safe container width is phoneWidth * 0.92
                   const safePreviewW = phoneWidth * 0.92;
-                  const maxLineLen = titleLines.reduce((max, l) => Math.max(max, l.length), 0);
-                  const estLineW = maxLineLen * calculatedPx * 0.62;
+                  // Measure the real rendered width (bold uppercase fonts are much wider than a char-count estimate)
+                  const measureCtx = (measureTitleCanvas.current ??= document.createElement('canvas')).getContext('2d');
+                  if (measureCtx) {
+                    measureCtx.font = `${getFontWeightForFamily(titleFont)} ${calculatedPx}px ${getFontFamilyWithFallback(titleFont)}`;
+                  }
+                  const estLineW = measureCtx
+                    ? titleLines.reduce((max, l) => Math.max(max, measureCtx.measureText(l).width * 1.04 + 8), 0)
+                    : titleLines.reduce((max, l) => Math.max(max, l.length), 0) * calculatedPx * 0.72;
                   if (estLineW > safePreviewW && estLineW > 0) {
                     const fitRatio = safePreviewW / estLineW;
                     calculatedPx = Math.max(6, Math.round(calculatedPx * fitRatio));
@@ -4926,7 +6302,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                           textAlign: 'center',
                           color: '#ffffff',
                           fontWeight: getFontWeightForFamily(titleFont) as any,
-                          textShadow: '0 0 2px #000, 0 1px 3px rgba(0,0,0,0.95), 0 0 5px rgba(0,0,0,0.8)',
+                          textShadow: 'none',
                           background: 'transparent',
                           padding: '0 4px',
                           boxSizing: 'border-box',
@@ -4956,6 +6332,37 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     </div>
                   );
                 })()}
+
+                {aiEffectsOn && previewMoments.key === previewMomentsKey && previewMoments.loading && (
+                  <div className="preview-ai-status">{t.studio.aiEffectsLoading}</div>
+                )}
+                {previewKeyword && (
+                  <div className="preview-ai-keyword" key={`kw-${previewKeyword.start}`}>
+                    {previewKeyword.emoji && <span className="preview-ai-emoji">{previewKeyword.emoji}</span>}
+                    <span className="preview-ai-word">{previewKeyword.text.toUpperCase()}</span>
+                  </div>
+                )}
+                {previewBroll && (
+                  previewBroll.file ? (
+                    <div className="preview-ai-broll is-file" key={`br-${previewBroll.start}`}>
+                      {previewBroll.kind === 'video'
+                        ? <video src={`/api/broll-library/file/${encodeURIComponent(previewBroll.file)}`} autoPlay muted playsInline />
+                        : <img src={`/api/broll-library/file/${encodeURIComponent(previewBroll.file)}`} alt="" />}
+                    </div>
+                  ) : (
+                    <div className="preview-ai-broll" key={`br-${previewBroll.start}`}>
+                      <span>🎨 B-roll AI</span>
+                      <small>{previewBroll.prompt}</small>
+                    </div>
+                  )
+                )}
+
+                {previewBadgeSpeaker && (
+                  <div className={`preview-speaker-badge ${speakerBadgeSide === 'right' ? 'is-right' : ''}`} style={{ top: `${speakerBadgeY}%` }}>
+                    <img src={previewBadgeSpeaker.photo || undefined} alt="" style={{ borderColor: previewBadgeSpeaker.id ? ['#38BDF8', '#F472B6', '#A3E635'][(previewBadgeSpeaker.id - 1) % 3] : '#FFD400' }} />
+                    {speakerName(previewBadgeSpeaker) && <span>{speakerName(previewBadgeSpeaker)}</span>}
+                  </div>
+                )}
 
                 {/* Subtitle Overlay with Real-time Up/Down Position & Scaled Font */}
                 {captionStyle !== 'none' && (
@@ -4990,7 +6397,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         fontWeight: getFontWeightForFamily(captionFont) as any,
                         letterSpacing: '0.03em',
                         textAlign: 'center',
-                        textShadow: '0 0 2px #000, 0 1px 3px rgba(0,0,0,0.95), 0 0 5px rgba(0,0,0,0.8)',
+                        textShadow: 'none',
                         display: 'inline-block',
                       }}
                     >
@@ -5001,9 +6408,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                           const color = isActive ? currentStyle.highlight : '#ffffff';
                           return (
                             <React.Fragment key={idx}>
-                              {idx > 0 && ' '}
                               <span
                                 style={{
+                                  // same gap as the renderers (~0.3 em + outline): a plain space glued words together
+                                  marginLeft: idx > 0 ? '0.34em' : 0,
                                   color,
                                   transform: isActive ? 'scale(1.08)' : 'scale(1)',
                                   display: 'inline-block',
@@ -5033,6 +6441,17 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       )}
                     </span>
                   </div>
+                )}
+
+                {brandAccount && aspectRatio === '9:16' && (
+                  <img className="preview-brand-wordmark" src={`/api/brands/wordmark/${encodeURIComponent(brandAccount)}`} alt=""
+                    style={{ left: `${(90 / 1080) * 100}%`, top: `${(220 / 1920) * 100}%`, height: `${(72 / 1920) * 100}%`, maxWidth: `${(220 / 1080) * 100}%` }} />
+                )}
+                {handleEnabled && handleText.trim() && (
+                  <div className="preview-handle" style={{
+                    left: `${handleX}%`, top: `${handleY}%`, opacity: handleOpacity / 100,
+                    fontSize: `${Math.max(7, Math.round(handleSize * (phoneWidth / 1080)))}px`,
+                  }}>{handleText.trim()}</div>
                 )}
 
                 {/* Real-time Watermark Overlay */}
@@ -5144,15 +6563,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     style={{
                       width: '30px',
                       height: '30px',
-                      background: isMuted ? 'rgba(255, 0, 255, 0.15)' : '#060608',
-                      border: isMuted ? '1px solid #ff00ff' : '1px solid #201e2c',
-                      color: isMuted ? '#ff00ff' : '#ffffff',
-                      boxShadow: isMuted ? '0 0 8px rgba(255, 0, 255, 0.35)' : 'none',
+                      background: isMuted ? 'rgba(var(--primary-rgb), 0.15)' : 'var(--bg-main)',
+                      border: isMuted ? '1px solid var(--primary)' : '1px solid var(--border-color)',
+                      color: isMuted ? 'var(--primary)' : '#ffffff',
+                      boxShadow: isMuted ? 'none' : 'none',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       cursor: 'pointer',
-                      borderRadius: 0,
+                      borderRadius: 'var(--radius)',
                     }}
                   >
                     {isMuted ? (
@@ -5185,15 +6604,15 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     style={{
                       width: '30px',
                       height: '30px',
-                      background: isLooping ? 'rgba(255, 0, 255, 0.2)' : '#060608',
-                      border: isLooping ? '1px solid #ff00ff' : '1px solid #201e2c',
-                      color: isLooping ? '#ff00ff' : 'var(--text-muted)',
-                      boxShadow: isLooping ? '0 0 8px rgba(255, 0, 255, 0.45)' : 'none',
+                      background: isLooping ? 'rgba(var(--primary-rgb), 0.2)' : 'var(--bg-main)',
+                      border: isLooping ? '1px solid var(--primary)' : '1px solid var(--border-color)',
+                      color: isLooping ? 'var(--primary)' : 'var(--text-muted)',
+                      boxShadow: isLooping ? 'none' : 'none',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      borderRadius: 0,
+                      borderRadius: 'var(--radius)',
                     }}
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -5214,9 +6633,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   background: 'rgba(0, 229, 255, 0.15)',
                   border: '1px solid #00e5ff',
                   color: '#00e5ff',
-                  boxShadow: '0 0 8px rgba(0, 229, 255, 0.35)',
+                  boxShadow: 'none',
                   fontWeight: 700,
-                  borderRadius: 0
+                  borderRadius: 'var(--radius)'
                 }}>
                   {aspectRatio === '16:9' || aspectRatio === '16:9_landscape' || aspectRatio === '4:3' ? '1920×1080' : aspectRatio === '1:1' ? '1080×1080' : '1080×1920'}
                 </span>
@@ -5264,6 +6683,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       <option value="qsv" disabled={hardwareInfo?.support && !hardwareInfo.support.qsv}>
                         {t.studio.hwQsv} {hardwareInfo?.support?.qsv ? `(${t.studio.hwSupportedPill})` : `(${t.studio.hwUnavailablePill})`}
                       </option>
+                      <option value="videotoolbox" disabled={!hardwareInfo?.support?.videotoolbox}>
+                        Apple VideoToolbox {hardwareInfo?.support?.videotoolbox ? `(${t.studio.hwSupportedPill})` : `(${t.studio.hwUnavailablePill})`}
+                      </option>
                       <option value="cpu">
                         {t.studio.hwCpu} ({t.studio.hwSupportedPill})
                       </option>
@@ -5299,6 +6721,24 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   </span>
                 </div>
               </div>
+
+              {campaignNote && (
+                <div className="settings-changed-note">
+                  <span>{campaignNote}</span>
+                  <button type="button" className="pill-btn" onClick={() => setCampaignNote('')}>×</button>
+                </div>
+              )}
+
+              {batchProgress && launchSig && prefsSig && launchSig !== prefsSig && (
+                <div className="settings-changed-note">
+                  <span>{isRendering ? t.studio.settingsChangedRunning : t.studio.settingsChangedDone}</span>
+                  {!isRendering && (
+                    <button type="button" className="pill-btn active" onClick={() => handleLaunch()} disabled={selectedClips.length === 0}>
+                      {t.studio.rerenderWithNew}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Mini session output files list */}
               {batchProgress && batchProgress.clips.some(c => c.status === 'completed') && (
@@ -5350,6 +6790,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         <div key={i} className="recent-file-row">
                           <span className="file-idx">#{i + 1}</span>
                           <span className="file-name" title={c.title}>{c.title}</span>
+                          {c.similar_to && (
+                            <span className="similar-chip" title={t.studio.similarTooltip(c.similar_to.title || '', Math.round(c.similar_to.score * 100))}>
+                              ⚠ {t.studio.similarShort(Math.round(c.similar_to.score * 100))}
+                            </span>
+                          )}
                           {c.download_url && (
                             <a
                               href={dlUrlWithTitle}
@@ -5360,12 +6805,57 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                               ⬇️ MP4
                             </a>
                           )}
+                          {c.cover_url && (
+                            <a href={c.cover_url} download={`${finalClipName} (cover).jpg`} className="quick-dl-btn" title="Cover JPG">
+                              🖼️ Cover
+                            </a>
+                          )}
+                          {c.proof_url && (
+                            <a href={c.proof_url} download={`${finalClipName} (proof).json`} className="quick-dl-btn" title={t.studio.proofTooltip}>
+                              📄
+                            </a>
+                          )}
+                          <button type="button" className="quick-dl-btn" title={t.studio.markPostedTooltip}
+                            onClick={() => {
+                              const src = selectedClips.find((sc) => finalClipName.includes((sc.title_suggestion || sc.title || '').slice(0, 30)));
+                              markPosted(finalClipName, c.download_url, postPlatform, getActivePreset(), {
+                                captionStyle, hookIntro: hookIntroStyle, layout: streamerPreset === 'none' ? aspectRatio : streamerPreset,
+                                durationSec: src ? Math.round(src.end_time - src.start_time) : undefined,
+                                aiEffects: aiKeywords || aiPunchZoom || aiBroll || aiSfx,
+                              });
+                            }}>
+                            📤 {t.studio.markPosted}
+                          </button>
                         </div>
                       );
                     })}
                   </div>
+                  <div className="post-platform-pick">
+                    <span>{t.studio.postedOn}</span>
+                    <select value={postPlatform} onChange={(e) => setPostPlatform(e.target.value as PostPlatformId)}>
+                      {POST_PLATFORM_IDS.map((pl) => <option key={pl} value={pl}>{pl}</option>)}
+                    </select>
+                  </div>
                 </div>
               )}
+
+              <PostingCalendar
+                labels={t.studio.postingCalendar}
+                lang={language === 'en' ? 'en' : 'id'}
+                clips={(batchProgress?.clips || []).filter((c) => c.status === 'completed' && c.download_url)
+                  .map((c) => ({ title: (c.base_title || c.title || '').trim(), file: c.download_url }))}
+                onPosted={(sp) => {
+                  const src = selectedClips.find((sc) => sp.title.includes((sc.title_suggestion || sc.title || '').slice(0, 30)));
+                  for (const pl of sp.platforms) {
+                    markPosted(sp.title, sp.file, pl, getActivePreset(), {
+                      captionStyle, hookIntro: hookIntroStyle, layout: streamerPreset === 'none' ? aspectRatio : streamerPreset,
+                      durationSec: src ? Math.round(src.end_time - src.start_time) : undefined,
+                      aiEffects: aiKeywords || aiPunchZoom || aiBroll || aiSfx,
+                    });
+                  }
+                }}
+              />
+              <PostTracker labels={t.studio.postTracker} lang={language === 'en' ? 'en' : 'id'} />
             </div>
           </div>
         </div>
@@ -5433,7 +6923,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', textAlign: 'left' }}>
-              <span style={{ fontSize: '1.15rem' }}>[!]</span>
+              <span style={{ fontSize: '1.15rem' }}>!</span>
               <span style={{ fontSize: '0.79rem', color: '#fbbf24', fontWeight: 500, lineHeight: 1.4 }}>
                 {t.cookieWarning.studioBannerWarning}
               </span>
@@ -5461,7 +6951,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
         <div style={{ display: 'flex', gap: '0.65rem', width: '100%', alignItems: 'stretch' }}>
           <button
             className="studio-btn-render glowing-btn big-render-cta"
-            onClick={handleLaunch}
+            onClick={() => handleLaunch()}
             disabled={isRendering || batchProgress?.overall_status === 'running' || batchProgress?.overall_status === 'cancelling' || selectedClips.length === 0}
             style={{ flex: (batchProgress?.overall_status === 'running' || batchProgress?.overall_status === 'cancelling') ? '1 1 auto' : '1 1 100%' }}
           >
@@ -5503,7 +6993,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '0.45rem',
-                boxShadow: '0 0 16px rgba(220, 38, 38, 0.45)',
+                boxShadow: 'none',
                 transition: 'all 0.2s ease',
               }}
               title={t.studio.cancelRenderBtn || "Batal Render"}
@@ -5573,7 +7063,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   </div>
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 800, fontSize: '0.78rem', color: '#fff', letterSpacing: '0.02em' }}>
+                      <span style={{ fontWeight: 800, fontSize: '0.78rem', color: 'var(--text-primary)', letterSpacing: '0.02em' }}>
                         {t.studio?.sourcePrep?.stage1Title || ">_ Tahap 1: Ambil Bahan Master (1080p)"}
                       </span>
                       {sourcePrepProgress.status === 'downloading' && (
@@ -5609,7 +7099,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 </div>
 
                 {(sourcePrepProgress.status === 'downloading' || sourcePrepProgress.status === 'checking') && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.68rem', color: '#cbd5e1' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.68rem', color: 'var(--text-primary)' }}>
                     {sourcePrepProgress.downloaded && sourcePrepProgress.downloaded !== 'Menghubungkan...' && (
                       <span>📦 <strong>{sourcePrepProgress.downloaded}</strong>{sourcePrepProgress.total ? ` / ${sourcePrepProgress.total}` : ''}</span>
                     )}
@@ -5680,7 +7170,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 <h4 className="batch-queue-title">{t.studio?.sourcePrep?.stage2Title || t.studio.batchQueueTitle}</h4>
                 {batchProgress.overall_status === 'running' && (
                   <span className="queue-generating-pill">
-                    <span className="queue-pulse-dot"></span> * GENERATING VIDEO...
+                    <span className="queue-pulse-dot"></span> Rendering video…
                   </span>
                 )}
                 {batchProgress.overall_status === 'cancelling' && (
@@ -5690,7 +7180,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 )}
                 {batchProgress.overall_status === 'cancelled' && (
                   <span className="queue-generating-pill" style={{ borderColor: '#ef4444', color: '#fca5a5' }}>
-                    {t.studio.statusCancelledShort || "[x] Dibatalkan"}
+                    {t.studio.statusCancelledShort || "Dibatalkan"}
                   </span>
                 )}
               </div>
@@ -5727,7 +7217,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '0.3rem 0.65rem',
                     borderRadius: '6px',
                     cursor: (isCancellingRender || batchProgress.overall_status === 'cancelling') ? 'not-allowed' : 'pointer',
-                    boxShadow: '0 0 8px rgba(239, 68, 68, 0.3)',
+                    boxShadow: 'none',
                     transition: 'all 0.2s ease',
                   }}
                   title={t.studio.cancelRenderBtn || "Batal Render"}
@@ -5755,14 +7245,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '0.3rem 0.65rem',
                     borderRadius: '6px',
                     cursor: 'pointer',
-                    boxShadow: '0 0 10px rgba(245, 158, 11, 0.35)',
+                    boxShadow: 'none',
                     transition: 'all 0.2s ease',
                   }}
                   title="Retry failed or cancelled clips in this batch"
                 >
                   {t.studio.retryAllFailedBtn
                     ? t.studio.retryAllFailedBtn(batchProgress.clips.filter(c => c.status === 'error' || c.status === 'cancelled').length)
-                    : `[~] Retry (${batchProgress.clips.filter(c => c.status === 'error' || c.status === 'cancelled').length})`}
+                    : `Retry (${batchProgress.clips.filter(c => c.status === 'error' || c.status === 'cancelled').length})`}
                 </button>
               )}
 
@@ -5783,11 +7273,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     padding: '0.3rem 0.65rem',
                     borderRadius: '6px',
                     textDecoration: 'none',
-                    boxShadow: '0 0 12px rgba(16, 185, 129, 0.35)',
+                    boxShadow: 'none',
                     cursor: 'pointer',
                   }}
                 >
-                  [PKG] ZIP
+                  ZIP
                 </a>
               )}
 
@@ -5796,7 +7286,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                   type="button"
                   className="studio-close-btn"
                   onClick={onDismissProgress}
-                  style={{ background: 'transparent', border: 'none', color: '#fff', cursor: 'pointer', fontSize: '1rem', padding: '0.1rem 0.3rem' }}
+                  style={{ background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '1rem', padding: '0.1rem 0.3rem' }}
                   title={t.studio.dismissQueue}
                 >
                   ✕
@@ -5812,7 +7302,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               padding: '0.55rem 0.75rem',
               background: 'rgba(255, 30, 39, 0.12)',
               border: '1px solid #ff1e27',
-              borderRadius: 0,
+              borderRadius: 'var(--radius)',
               color: '#fca5a5',
               fontSize: '0.74rem',
               display: 'flex',
@@ -5820,11 +7310,11 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
               justifyContent: 'space-between',
               gap: '0.45rem',
               fontWeight: 600,
-              boxShadow: '0 0 10px rgba(255, 30, 39, 0.25)'
+              boxShadow: 'none'
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                 <AlertTriangle size={15} color="#ff1e27" />
-                <span style={{ color: '#fff', fontWeight: 700 }}>{batchProgress.error_message || t.studio.allClipsFailed}</span>
+                <span style={{ color: 'var(--text-primary)', fontWeight: 700 }}>{batchProgress.error_message || t.studio.allClipsFailed}</span>
               </div>
               {onRetryClip && (
                 <button
@@ -5837,9 +7327,9 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                     fontWeight: 700,
                     fontSize: '0.7rem',
                     padding: '3px 9px',
-                    borderRadius: 0,
+                    borderRadius: 'var(--radius)',
                     cursor: 'pointer',
-                    boxShadow: '0 0 8px rgba(245, 158, 11, 0.35)',
+                    boxShadow: 'none',
                     flexShrink: 0,
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -5942,14 +7432,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '0.4rem',
-                      boxShadow: isRunning ? '0 0 15px rgba(255, 94, 58, 0.08)' : 'none',
+                      boxShadow: isRunning ? 'none' : 'none',
                       transition: 'all 0.3s ease'
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', maxWidth: '65%' }}>
                         <span style={{ fontSize: '0.72rem', color: isError ? '#f87171' : isRunning ? '#ff7e5f' : 'var(--text-muted)', fontWeight: 700 }}>#{idx + 1}</span>
-                        <span style={{ fontSize: '0.78rem', color: '#fff', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.title}</span>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--text-primary)', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.title}</span>
                       </div>
                       <div>
                         {clip.status === 'pending' && <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{t.studio.statusWaitingShort}</span>}
@@ -5962,14 +7452,21 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         )}
                         {clip.status === 'completed' && (
                           clip.download_url ? (
-                            <a
-                              href={dlUrlWithTitle}
-                              download={`${finalClipName}.mp4`}
-                              className="quick-dl-btn"
-                              title={`Download ${finalClipName}.mp4`}
-                            >
-                              ⬇️ MP4
-                            </a>
+                            <span style={{ display: 'inline-flex', gap: '0.3rem' }}>
+                              <a
+                                href={dlUrlWithTitle}
+                                download={`${finalClipName}.mp4`}
+                                className="quick-dl-btn"
+                                title={`Download ${finalClipName}.mp4`}
+                              >
+                                ⬇️ MP4
+                              </a>
+                              {clip.cover_url && (
+                                <a href={clip.cover_url} download={`${finalClipName} (cover).jpg`} className="quick-dl-btn" title="Cover JPG">
+                                  🖼️
+                                </a>
+                              )}
+                            </span>
                           ) : (
                             <span className="quick-dl-btn" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
                               ✓ Done
@@ -5985,14 +7482,14 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 color: '#f87171',
                                 background: 'rgba(239, 68, 68, 0.15)',
                                 padding: '2px 8px',
-                                borderRadius: 0,
+                                borderRadius: 'var(--radius)',
                                 border: '1px solid #ef4444',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '0.25rem'
                               }}
                             >
-                              <X size={11} /> {t.studio.statusCancelledShort || '[x] Dibatalkan'}
+                              <X size={11} /> {t.studio.statusCancelledShort || 'Dibatalkan'}
                             </span>
                             {onRetryClip && batchProgress.overall_status !== 'running' && batchProgress.overall_status !== 'cancelling' && (
                               <button
@@ -6001,7 +7498,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 style={{
                                   background: 'rgba(245, 158, 11, 0.18)',
                                   border: '1px solid rgba(245, 158, 11, 0.5)',
-                                  borderRadius: 0,
+                                  borderRadius: 'var(--radius)',
                                   color: '#fbbf24',
                                   fontSize: '0.68rem',
                                   fontWeight: 700,
@@ -6029,7 +7526,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 color: '#ff1e27',
                                 background: 'rgba(255, 30, 39, 0.15)',
                                 padding: '2px 8px',
-                                borderRadius: 0,
+                                borderRadius: 'var(--radius)',
                                 border: '1px solid #ff1e27',
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -6045,7 +7542,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                                 style={{
                                   background: 'rgba(245, 158, 11, 0.18)',
                                   border: '1px solid rgba(245, 158, 11, 0.5)',
-                                  borderRadius: 0,
+                                  borderRadius: 'var(--radius)',
                                   color: '#fbbf24',
                                   fontSize: '0.68rem',
                                   fontWeight: 700,
@@ -6138,7 +7635,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                         {/* Live Activity Detail Ticker */}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.3rem', fontSize: '0.66rem', color: '#94a3b8' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            <span style={{ color: '#ff7e5f', fontWeight: 800 }}>&gt;_</span>
+                            <span style={{ color: '#ff7e5f', fontWeight: 800 }}></span>
                             <span style={{ color: '#e2e8f0' }}>{clip.step_detail || clip.error_message || "Sedang memproses..."}</span>
                           </span>
                           {clip.eta_sec !== undefined && clip.eta_sec > 0 && (

@@ -289,6 +289,30 @@ _WHISPER_MODEL = None
 _WHISPER_LOCK = threading.Lock()
 
 
+def _whisper_device() -> str:
+    """cuda > Apple GPU (mps, ~1.6x faster than CPU for turbo on M1) > cpu. CHEATCLIP_WHISPER_DEVICE overrides."""
+    forced = os.environ.get("CHEATCLIP_WHISPER_DEVICE", "").strip().lower()
+    if forced in ("cpu", "cuda", "mps"):
+        return forced
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return "cuda"
+        if sys.platform == "darwin" and torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def _model_fp16(model) -> bool:
+    try:
+        import torch
+        return next(model.parameters()).dtype == torch.float16
+    except Exception:
+        return False
+
+
 def get_whisper_model():
     global _WHISPER_MODEL
     with _WHISPER_LOCK:
@@ -296,14 +320,18 @@ def get_whisper_model():
             try:
                 import whisper
                 import torch
-                device = "cuda" if torch.cuda.is_available() else "cpu"
+                device = _whisper_device()
                 # Prefer 'large-v3-turbo' / 'turbo' for state-of-the-art accuracy on mixed Indonesian-English speech
                 # Falls back to 'small', then 'base' if larger models cannot be loaded
                 loaded = False
                 for model_candidate in ["large-v3-turbo", "turbo", "small", "base"]:
                     try:
                         logger.info(f"Loading Whisper '{model_candidate}' model on {device.upper()} for high-accuracy bilingual transcription...")
-                        _WHISPER_MODEL = whisper.load_model(model_candidate, device=device)
+                        if device == "mps":
+                            # load on CPU (sparse alignment buffers can't be created on MPS), then move + fp16
+                            _WHISPER_MODEL = whisper.load_model(model_candidate, device="cpu").to("mps").half()
+                        else:
+                            _WHISPER_MODEL = whisper.load_model(model_candidate, device=device)
                         loaded = True
                         break
                     except Exception as e_cand:
@@ -349,6 +377,9 @@ ENCODER_CONFIGS: Dict[str, Tuple[str, List[str]]] = {
     "nvenc": ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"]),
     "amf": ("h264_amf", ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cbr", "-b:v", "6M"]),
     "qsv": ("h264_qsv", ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-look_ahead", "0"]),
+    # Apple VideoToolbox (Mac media engine). Constant-quality mode: on an M1 it encodes ~3.6x faster than the
+    # libx264 settings below at near-identical quality (SSIM 0.99). Unsupported hosts fall back to CPU automatically.
+    "videotoolbox": ("h264_videotoolbox", ["-c:v", "h264_videotoolbox", "-q:v", "65", "-profile:v", "high"]),
     "cpu": ("libx264", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-threads", "2"]),
 }
 
@@ -401,6 +432,7 @@ def detect_hardware_support() -> Dict[str, Any]:
     has_nvenc = check_encoder_support("h264_nvenc")
     has_amf = check_encoder_support("h264_amf")
     has_qsv = check_encoder_support("h264_qsv")
+    has_videotoolbox = sys.platform == "darwin" and check_encoder_support("h264_videotoolbox")
 
     if has_nvenc:
         recommended = "nvenc"
@@ -408,15 +440,20 @@ def detect_hardware_support() -> Dict[str, Any]:
         recommended = "amf"
     elif has_qsv:
         recommended = "qsv"
+    elif has_videotoolbox:
+        recommended = "videotoolbox"
     else:
         recommended = "cpu"
 
     gpu_name = get_system_gpu_name()
+    if not gpu_name and has_videotoolbox:
+        gpu_name = "Apple VideoToolbox"
 
     _DETECTED_SUPPORT = {
         "nvenc": has_nvenc,
         "amf": has_amf,
         "qsv": has_qsv,
+        "videotoolbox": has_videotoolbox,
         "cpu": True,
         "recommended": recommended,
         "gpu_name": gpu_name,
@@ -444,7 +481,7 @@ def get_preferred_video_encoder() -> Tuple[str, List[str]]:
 
 def resolve_encoder(user_selection: Optional[str] = "auto") -> Tuple[str, List[str]]:
     """
-    Resolves user selection ('auto', 'nvenc', 'amf', 'qsv', 'cpu', 'client_gpu') to (codec_name, ffmpeg_args).
+    Resolves user selection ('auto', 'nvenc', 'amf', 'qsv', 'videotoolbox', 'cpu', 'client_gpu') to (codec_name, ffmpeg_args).
     Always prioritizes dedicated hardware GPU acceleration (e.g. h264_nvenc) and never defaults to CPU.
     """
     sel = (user_selection or "auto").lower().strip()
@@ -753,10 +790,65 @@ def compute_audio_energy_heatmap(file_path: Union[str, Path], duration: float, n
     return heatmap
 
 
+class TranscriptionCancelled(Exception):
+    """Raised inside Whisper's decode loop when the caller gave up (client disconnected)."""
+
+
+class _WhisperProgress:
+    """
+    Stand-in for the ``tqdm`` module inside ``whisper.transcribe``: reports real progress (percent + ETA)
+    through ``progress_callback`` and aborts the decode loop as soon as ``cancel_event`` is set, so a
+    cancelled analysis frees the shared Whisper lock instead of blocking the next one for minutes.
+    """
+
+    def __init__(self, progress_callback=None, cancel_event=None):
+        self.cb = progress_callback
+        self.cancel_event = cancel_event
+        outer = self
+
+        class _Bar:
+            def __init__(self, total=None, **_kw):
+                self.total = float(total or 0)
+                self.n = 0.0
+                self.t0 = time.time()
+                self.last = 0.0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def update(self, n=1):
+                self.n += n
+                if outer.cancel_event is not None and outer.cancel_event.is_set():
+                    raise TranscriptionCancelled("Transcription cancelled")
+                now = time.time()
+                if outer.cb and self.total and now - self.last >= 1.5:
+                    self.last = now
+                    frac = min(1.0, self.n / self.total)
+                    elapsed = now - self.t0
+                    eta = (elapsed / frac - elapsed) if frac > 0.02 else None
+                    audio_min = self.total / 100.0 / 60.0  # whisper counts 10 ms mel frames
+                    eta_txt = f" · ~{int(eta // 60)}m {int(eta % 60):02d}s left" if eta is not None else ""
+                    try:
+                        outer.cb("Transcribing with Whisper",
+                                 f"Whisper AI {int(frac * 100)}% of {audio_min:.0f} min audio{eta_txt}",
+                                 30 + int(frac * 65))
+                    except Exception:
+                        pass
+
+            def close(self):
+                pass
+
+        self.tqdm = _Bar
+
+
 def transcribe_local_video_file(
     file_path: Union[str, Path],
     progress_callback=None,
-    target_language: Optional[str] = None
+    target_language: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> List[Dict[str, Any]]:
     """
     Transcribes speech from a local video or audio file using OpenAI Whisper.
@@ -768,13 +860,6 @@ def transcribe_local_video_file(
     if not p.exists():
         raise FileNotFoundError(f"File not found: {p}")
 
-    whisper_model = get_whisper_model()
-    if whisper_model is None:
-        raise RuntimeError(
-            "Whisper speech recognition model could not be loaded on this system. "
-            "Please ensure `openai-whisper` is installed and FFmpeg is in PATH."
-        )
-
     if progress_callback:
         progress_callback("Running Whisper AI", f"Extracting dialogue from {p.name} with Whisper...", 30)
 
@@ -785,8 +870,19 @@ def transcribe_local_video_file(
         else "Video dialogue transcript in English. Conversational, gaming, slang, and clear speech." if target_language == "en"
         else "Transkrip video percakapan bilingual Bahasa Indonesia dan English."
     )
-    import torch
-    use_fp16 = bool(torch.cuda.is_available())
+
+    # Apple Silicon: mlx-whisper is ~2.6x faster than PyTorch on the GPU (and ~4x CPU) with the same model.
+    mlx_result = _transcribe_with_mlx(p, whisper_prompt, target_language, progress_callback, cancel_event)
+    if mlx_result is not None:
+        return _segments_to_lines(mlx_result.get("segments", []), p.name)
+
+    whisper_model = get_whisper_model()
+    if whisper_model is None:
+        raise RuntimeError(
+            "Whisper speech recognition model could not be loaded on this system. "
+            "Please ensure `openai-whisper` is installed and FFmpeg is in PATH."
+        )
+    use_fp16 = _model_fp16(whisper_model)
     transcribe_kwargs: Dict[str, Any] = {
         "word_timestamps": False,  # Dialogue segment detection does not need word timestamps; avoids find_alignment DTW tensor shape mismatch
         "fp16": use_fp16,
@@ -798,7 +894,13 @@ def transcribe_local_video_file(
         transcribe_kwargs["language"] = target_language
 
     result = None
+    import whisper  # noqa: F401  (registers the submodule)
+    _wt = sys.modules["whisper.transcribe"]
     with _WHISPER_LOCK:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscriptionCancelled("Transcription cancelled")
+        _orig_tqdm = _wt.tqdm
+        _wt.tqdm = _WhisperProgress(progress_callback, cancel_event)
         try:
             result = whisper_model.transcribe(str(p), **transcribe_kwargs)
         except RuntimeError as e:
@@ -807,7 +909,7 @@ def transcribe_local_video_file(
                 logger.warning(f"Whisper attention tensor mismatch ({e}), retrying without prompt/condition...")
                 minimal_kwargs: Dict[str, Any] = {
                     "word_timestamps": False,
-                    "fp16": False,
+                    "fp16": _model_fp16(whisper_model),
                     "verbose": False,
                     "condition_on_previous_text": False,
                 }
@@ -816,11 +918,65 @@ def transcribe_local_video_file(
                 result = whisper_model.transcribe(str(p), **minimal_kwargs)
             else:
                 raise
+        finally:
+            _wt.tqdm = _orig_tqdm
 
     if not result:
         return []
 
-    segments = result.get("segments", [])
+    return _segments_to_lines(result.get("segments", []), p.name)
+
+
+MLX_WHISPER_MODEL = os.environ.get("CHEATCLIP_MLX_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
+
+
+def _mlx_whisper_available() -> bool:
+    if sys.platform != "darwin" or os.environ.get("CHEATCLIP_WHISPER_DEVICE", "").strip().lower() in ("cpu", "mps", "cuda"):
+        return False
+    try:
+        import importlib.util
+        return importlib.util.find_spec("mlx_whisper") is not None
+    except Exception:
+        return False
+
+
+def _transcribe_with_mlx(p: Path, prompt: str, target_language: Optional[str], progress_callback=None,
+                         cancel_event: Optional[threading.Event] = None) -> Optional[Dict[str, Any]]:
+    """Whisper via mlx-whisper on Apple Silicon. None when unavailable or failed (caller falls back to PyTorch)."""
+    if not _mlx_whisper_available():
+        return None
+    try:
+        import mlx_whisper  # noqa: F401  (registers the submodule)
+    except Exception as e:
+        logger.info(f"mlx-whisper not usable ({e}); using PyTorch Whisper.")
+        return None
+    mt = sys.modules["mlx_whisper.transcribe"]
+    kwargs: Dict[str, Any] = {
+        "path_or_hf_repo": MLX_WHISPER_MODEL,
+        "verbose": False,
+        "condition_on_previous_text": False,
+        "initial_prompt": prompt,
+    }
+    if target_language in ("id", "en"):
+        kwargs["language"] = target_language
+    with _WHISPER_LOCK:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscriptionCancelled("Transcription cancelled")
+        orig = mt.tqdm
+        mt.tqdm = _WhisperProgress(progress_callback, cancel_event)
+        try:
+            logger.info(f"Transcribing with mlx-whisper ({MLX_WHISPER_MODEL}) on Apple GPU...")
+            return mlx_whisper.transcribe(str(p), **kwargs)
+        except TranscriptionCancelled:
+            raise
+        except Exception as e:
+            logger.warning(f"mlx-whisper failed ({e}); falling back to PyTorch Whisper.")
+            return None
+        finally:
+            mt.tqdm = orig
+
+
+def _segments_to_lines(segments: List[Dict[str, Any]], name: str) -> List[Dict[str, Any]]:
     transcript_lines = []
 
     for seg in segments:
@@ -836,7 +992,7 @@ def transcribe_local_video_file(
             "duration": dur
         })
 
-    logger.info(f"Whisper transcribed {len(transcript_lines)} dialogue segments from {p.name}")
+    logger.info(f"Whisper transcribed {len(transcript_lines)} dialogue segments from {name}")
     return transcript_lines
 
 
@@ -907,7 +1063,10 @@ def download_clip_segment(
         clean_url = f"https://www.youtube.com/watch?v={yt_audio_match.group(1)}"
         logger.info(f"Resolved cached audio reference '{clean_raw}' back to genuine YouTube stream: {clean_url}")
     elif is_yt:
-        clean_url = clean_raw if clean_raw.startswith("http") else f"https://www.youtube.com/watch?v={clean_raw}"
+        # A pasted link without scheme ("youtube.com/watch?v=..", "youtu.be/..") is a URL, not a video id
+        clean_url = clean_raw if clean_raw.startswith("http") else (
+            f"https://{clean_raw.lstrip('/')}" if re.search(r'(?:youtube\.com|youtu\.be)/', clean_raw)
+            else f"https://www.youtube.com/watch?v={clean_raw}")
     elif tw_audio_match or is_tw:
         tw_info = extract_twitch_info(clean_raw)
         clean_url = get_twitch_canonical_url(tw_info) if tw_info else clean_raw
@@ -1528,7 +1687,10 @@ def download_full_raw_video(
         clean_url = f"https://www.youtube.com/watch?v={yt_audio_match.group(1)}"
         logger.info(f"Resolved cached audio reference '{clean_raw}' back to genuine YouTube stream: {clean_url}")
     elif is_yt:
-        clean_url = clean_raw if clean_raw.startswith("http") else f"https://www.youtube.com/watch?v={clean_raw}"
+        # A pasted link without scheme ("youtube.com/watch?v=..", "youtu.be/..") is a URL, not a video id
+        clean_url = clean_raw if clean_raw.startswith("http") else (
+            f"https://{clean_raw.lstrip('/')}" if re.search(r'(?:youtube\.com|youtu\.be)/', clean_raw)
+            else f"https://www.youtube.com/watch?v={clean_raw}")
     elif tw_audio_match or is_tw:
         tw_info = extract_twitch_info(clean_raw)
         clean_url = get_twitch_canonical_url(tw_info) if tw_info else clean_raw
@@ -1826,8 +1988,10 @@ def clean_caption_text(text: str) -> str:
     """
     if not text:
         return ""
+    # 0. Censored words ("t****", from the profanity filter) are kept: stars swapped for a placeholder
+    t = re.sub(r'\b(\w)(\*{2,})', lambda m: m.group(1) + 'qcensorq' * len(m.group(2)), text)
     # 1. Remove bracketed, parenthesized, or asterisk tags (e.g. [LAUGHTER], (music), *cheering*)
-    t = re.sub(r'\[.*?\]|\(.*?\)|[\*].*?[\*]', ' ', text)
+    t = re.sub(r'\[.*?\]|\(.*?\)|[\*].*?[\*]', ' ', t)
     # 2. Remove common unbracketed sound tags
     t = re.sub(r'\b(laughter|applause|music|cheering|snickering|giggle|cough)\b', ' ', t, flags=re.IGNORECASE)
     # 3. Strip leading and trailing ellipses / periods (e.g. "...Stroavirus..." -> "Stroavirus")
@@ -1837,7 +2001,7 @@ def clean_caption_text(text: str) -> str:
     # Note: in Python regex \w includes '_', so we explicitly eliminate '_'
     t = re.sub(r'[^\w\s.,%&$?]|_', '', t)
     # 5. Collapse multiple spaces and trim
-    t = re.sub(r'\s+', ' ', t).strip()
+    t = re.sub(r'\s+', ' ', t).strip().replace('qcensorq', '*')
     # If the string consists purely of punctuation, clear it
     if re.fullmatch(r'[\.\,\%\&\$\? ]+', t):
         return ""
@@ -1928,8 +2092,7 @@ def transcribe_clip_words(
 
             initial_prompt = f"{base_prompt} {context_hint}".strip() if context_hint else base_prompt
 
-            import torch
-            use_fp16 = bool(torch.cuda.is_available())
+            use_fp16 = _model_fp16(whisper_model)
             transcribe_kwargs: Dict[str, Any] = {
                 "word_timestamps": True,
                 "fp16": use_fp16,
@@ -1951,7 +2114,7 @@ def transcribe_clip_words(
                     logger.warning(f"Whisper word_timestamps failed ({w_err}). Retrying with standard segment timestamps...")
                     safe_kwargs = {
                         "word_timestamps": False,
-                        "fp16": False,
+                        "fp16": _model_fp16(whisper_model),
                         "verbose": False,
                         "condition_on_previous_text": False,
                     }
@@ -2351,12 +2514,17 @@ def render_title_overlay_png(
     title_font_name: Optional[str] = None,
     title_font_size_px: Optional[int] = None,
     title_text_case: Optional[str] = None,
-    title_x_percent: Optional[float] = 50.0
+    title_x_percent: Optional[float] = 50.0,
+    safe_zone: Optional[str] = "off"
 ) -> Optional[str]:
     """
     Renders the title with full-color emojis and bold styled typography into a transparent
     1080x1920 PNG overlay for seamless FFmpeg compositing.
     """
+    from backend.video.multi_layouts import LAYOUT_DEFAULT_POSITIONS, normalize_aspect_for_preset
+    from backend.video.safe_zones import clamp_title_top
+
+    target_aspect_ratio = normalize_aspect_for_preset(target_aspect_ratio, streamer_preset)
     if not title_text or title_position == "none":
         return None
 
@@ -2459,7 +2627,9 @@ def render_title_overlay_png(
         effective_title_y_pct = float(title_y_percent)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
     else:
-        if streamer_preset == "split_top_cam":
+        if streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+            effective_title_y_pct = LAYOUT_DEFAULT_POSITIONS[streamer_preset]["title_y"]
+        elif streamer_preset == "split_top_cam":
             effective_title_y_pct = 3.5 if title_line_count >= 3 else 4.5
         elif target_aspect_ratio == "1:1":
             effective_title_y_pct = 11.5 if title_line_count >= 3 else (13.5 if title_line_count == 2 else 17.0)
@@ -2470,6 +2640,9 @@ def render_title_overlay_png(
         else:  # 9:16
             effective_title_y_pct = 12.0 if title_line_count >= 3 else (14.5 if title_line_count == 2 else 17.0)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
+
+    if target_aspect_ratio != "16:9_landscape":
+        title_y = clamp_title_top(title_y, safe_zone)
 
     # Create transparent canvas
     img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
@@ -2550,6 +2723,14 @@ def escape_ass_text(text: str) -> str:
     return str(text).replace("{", "｛").replace("}", "｝").replace("\\", "＼")
 
 
+# Captions appear this much before the word is heard (perceived sync; matches the browser renderer and preview).
+CAPTION_LEAD_SEC = 0.12
+
+# Gap between caption words. Bold display fonts have a narrow space, the thick outline eats into it and the
+# active word pops to 116%, so a plain " " made words touch. The space glyph is stretched instead.
+ASS_WORD_SEP = r"{\fscx210}\h{\fscx100}"
+
+
 def generate_ass_file(
     words: List[Dict[str, Any]],
     style_preset: str,
@@ -2574,7 +2755,8 @@ def generate_ass_file(
     title_font_size_px: Optional[int] = None,
     title_text_case: Optional[str] = None,
     title_x_percent: Optional[float] = 50.0,
-    subtitle_offset_seconds: Optional[float] = 0.0
+    subtitle_offset_seconds: Optional[float] = 0.0,
+    safe_zone: Optional[str] = "off"
 ) -> str:
     """
     Generates an Advanced SubStation Alpha (.ass) subtitle and title file with karaoke / word-level animation.
@@ -2583,6 +2765,15 @@ def generate_ass_file(
     Keeps title and subtitle snug and close to video content (top & bottom) without touching.
     Supports subtitle_position_mode ('bottom' | 'center') with custom center Y position.
     """
+    from backend.video.multi_layouts import LAYOUT_DEFAULT_POSITIONS, normalize_aspect_for_preset
+    from backend.video.safe_zones import clamp_subtitle_y, clamp_title_top
+
+    # New multi-speaker / screen-bubble layouts always render on the 9:16 canvas
+    target_aspect_ratio = normalize_aspect_for_preset(target_aspect_ratio, streamer_preset)
+    # "quiet_lowercase" is a lowercase-only style regardless of the selected text case
+    if style_preset == "quiet_lowercase":
+        text_case = "lowercase"
+
     effective_title_preset = (title_font_size_preset or font_size_preset or "medium").lower()
     effective_title_case = title_text_case or text_case or "uppercase"
 
@@ -2704,7 +2895,9 @@ def generate_ass_file(
         effective_title_y_pct = float(title_y_percent)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
     else:
-        if streamer_preset == "split_top_cam":
+        if streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+            effective_title_y_pct = LAYOUT_DEFAULT_POSITIONS[streamer_preset]["title_y"]
+        elif streamer_preset == "split_top_cam":
             effective_title_y_pct = 3.5 if title_line_count >= 3 else 4.5
         elif target_aspect_ratio == "1:1":
             effective_title_y_pct = 11.5 if title_line_count >= 3 else (13.5 if title_line_count == 2 else 17.0)
@@ -2715,6 +2908,9 @@ def generate_ass_file(
         else:  # 9:16
             effective_title_y_pct = 12.0 if title_line_count >= 3 else (14.5 if title_line_count == 2 else 17.0)
         title_y = max(10, min(1800, int(round(1920 * (effective_title_y_pct / 100.0)))))
+
+    if not is_landscape:
+        title_y = clamp_title_top(title_y, safe_zone)
 
     # Subtitle Positioning:
     if is_landscape:
@@ -2733,7 +2929,9 @@ def generate_ass_file(
         if subtitle_y_percent is not None:
             sub_y = int(round(1920 * (1.0 - (float(subtitle_y_percent) / 100.0))))
         else:
-            if streamer_preset == "split_top_cam":
+            if streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+                sub_y = int(round(1920 * (1.0 - (LAYOUT_DEFAULT_POSITIONS[streamer_preset]["subtitle_y"] / 100.0))))
+            elif streamer_preset == "split_top_cam":
                 default_sub_pct = 18.0 if (target_aspect_ratio in ["9:16", "1:1"]) else (10.0 if target_aspect_ratio == "4:3" else 18.0)
                 sub_y = int(round(1920 * (1.0 - (default_sub_pct / 100.0))))
             else:
@@ -2745,6 +2943,24 @@ def generate_ass_file(
         else:
             min_safe_sub_y = content_bot + est_sub_h + 8
             sub_y = max(sub_y, min_safe_sub_y)
+
+    if not is_landscape:
+        sub_y = clamp_subtitle_y(sub_y, safe_zone, subtitle_position_mode == "center", est_sub_h)
+
+    # Caption animation mode. "highlight" = original behaviour (active word coloured + bounce).
+    #   single_word : one word at a time, subtle scale/fade-in      (dynamic_minimal)
+    #   pill        : active word sits on a solid coloured pill      (pill_box)
+    #   typewriter  : letters appear one by one, words keep their slot (typewriter)
+    #   static      : whole 1-3 word phrase, no per-word animation   (quiet_lowercase)
+    caption_mode = {
+        "dynamic_minimal": "single_word",
+        "pill_box": "pill",
+        "typewriter": "typewriter",
+        "quiet_lowercase": "static",
+    }.get(style_preset, "highlight")
+    pill_color = "&H0000D6FF"   # #FFD600
+    pill_text_color = "&H00101010"
+    pill_bord = 12
 
     # Preset color schemes (ASS uses &HAABBGGRR in hex)
     if style_preset == "viral_pop":
@@ -2789,6 +3005,36 @@ def generate_ass_file(
         highlight_color = "&H0000B8FF"  # #FFB800 Warm Gold
         outline_w = 4.8
         shadow_w = 2.0
+    elif style_preset == "dynamic_minimal":
+        # 2026 "Dynamic Minimalism": heavy white text, black outline, no colour highlight
+        primary_color = "&H00FFFFFF"
+        outline_color = "&H00000000"
+        back_color = "&H00000000"
+        highlight_color = "&H00FFFFFF"
+        outline_w = 4.2
+        shadow_w = 2.4
+    elif style_preset == "pill_box":
+        primary_color = "&H00FFFFFF"
+        outline_color = "&H00000000"
+        back_color = "&H80000000"
+        highlight_color = pill_text_color
+        outline_w = 4.8
+        shadow_w = 2.0
+    elif style_preset == "typewriter":
+        primary_color = "&H00FFFFFF"
+        outline_color = "&H00111111"
+        back_color = "&H90000000"
+        highlight_color = "&H00FFFFFF"
+        outline_w = 4.4
+        shadow_w = 2.0
+    elif style_preset == "quiet_lowercase":
+        # soft butter-yellow, thin outline, light shadow, regular weight
+        primary_color = "&H00B8F1FF"
+        outline_color = "&H00201810"
+        back_color = "&H70000000"
+        highlight_color = "&H00B8F1FF"
+        outline_w = 2.4
+        shadow_w = 3.0
     else:  # clean_minimal or none
         primary_color = "&H00FFFFFF"
         outline_color = "&H00111111"
@@ -2806,8 +3052,11 @@ def generate_ass_file(
 
     # Single-weight display fonts (Anton, Bebas Neue, Impact) must use Bold: 0
     # because forcing Bold: -1 causes libass to mismatch and fallback to Arial
-    t_bold = 0 if any(k in eff_title_font.lower() for k in ["anton", "bebas", "impact"]) else -1
-    s_bold = 0 if any(k in eff_sub_font.lower() for k in ["anton", "bebas", "impact"]) else -1
+    single_weight_fonts = ["anton", "bebas", "impact", "archivo black", "lilita", "bangers", "permanent marker", "luckiest", "dm serif"]
+    t_bold = 0 if any(k in eff_title_font.lower() for k in single_weight_fonts) else -1
+    s_bold = 0 if any(k in eff_sub_font.lower() for k in single_weight_fonts) else -1
+    if style_preset == "quiet_lowercase":
+        s_bold = 0
 
     ass_header = f"""[Script Info]
 ScriptType: v4.00+
@@ -2856,7 +3105,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if not raw_text:
                 continue
             w_text = escape_ass_text(apply_text_case(raw_text, text_case))
-            sub_off = float(subtitle_offset_seconds or 0.0)
+            # Captions lead the voice slightly: text shown exactly on the word onset reads as late
+            sub_off = float(subtitle_offset_seconds or 0.0) - CAPTION_LEAD_SEC
             st = max(0.0, float(w.get("start", 0.0)) + sub_off)
             et = max(st + 0.15, float(w.get("end", st + 0.25)) + sub_off)
             valid_words.append({"word_text": w_text, "start": st, "end": et, "raw": w})
@@ -2921,9 +3171,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             c_start = chunk[0]["start"]
             c_end = max(c_start + 0.35, chunk[-1]["end"] + 0.12)
             if chunk_bounds:
-                prev_end = chunk_bounds[-1][1]
+                prev_start, prev_end = chunk_bounds[-1]
                 if c_start < prev_end:
-                    c_start = prev_end
+                    # Start the next phrase exactly on its first spoken word: shorten the previous
+                    # phrase's linger instead of delaying this one (delaying made captions lag 0.1-0.2s).
+                    if c_start - prev_start >= 0.2:
+                        chunk_bounds[-1] = (prev_start, c_start)
+                    else:
+                        c_start = prev_end
                 if c_end <= c_start:
                     c_end = c_start + 0.28
             chunk_bounds.append((c_start, c_end))
@@ -2960,7 +3215,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 chunk_bounds[0] = (0.0, c_e)
             else:
                 chunk_bounds[0] = (first_speech_time, c_e)
-                intro_text = " ".join(item["word_text"] for item in chunks[0])
+                intro_text = ASS_WORD_SEP.join(item["word_text"] for item in chunks[0])
                 events.append(
                     f"Dialogue: 0,0:00:00.00,{format_ass_timestamp(first_speech_time)},SubStyle,,0,0,0,,{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})}}{intro_text}"
                 )
@@ -2971,6 +3226,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if c_end <= c_start:
                 c_end = c_start + 0.25
             num_words = len(chunk)
+
+            if caption_mode == "static":
+                # No per-word animation: the whole short phrase fades in once and stays until the next chunk
+                static_text = ASS_WORD_SEP.join(item["word_text"] for item in chunk)
+                events.append(
+                    f"Dialogue: 0,{format_ass_timestamp(c_start)},{format_ass_timestamp(c_end)},SubStyle,,0,0,0,,"
+                    f"{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})\\fad(70,0)}}{static_text}"
+                )
+                continue
 
             last_word_end = chunk[-1]["end"]
             has_pause_tail = (c_end > last_word_end + 0.35)
@@ -3017,6 +3281,43 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 line_parts = []
                 for idx, item in enumerate(chunk):
                     w_txt = item["word_text"]
+                    if caption_mode == "single_word":
+                        # One word at a time: fade in while scaling 90% -> 100%
+                        if idx == active_idx:
+                            enter_ms = min(110, max(40, int(dur_ms * 0.5)))
+                            line_parts.append(
+                                rf"{{\fad(60,0)\fscx90\fscy90\t(0,{enter_ms},\fscx100\fscy100)}}" + w_txt
+                            )
+                        continue
+                    if caption_mode == "pill":
+                        if idx == active_idx:
+                            line_parts.append(
+                                r"{\c" + pill_text_color + r"\3c" + pill_color + rf"\bord{pill_bord}\shad0"
+                                rf"\fscx100\fscy100\t(0,{pop_ms},\fscx106\fscy106)}}" +
+                                w_txt +
+                                r"{\fscx100\fscy100\c" + primary_color + r"\3c" + outline_color +
+                                rf"\bord{outline_w}\shad{shadow_w}}}"
+                            )
+                        else:
+                            line_parts.append(w_txt)
+                        continue
+                    if caption_mode == "typewriter":
+                        if idx < active_idx:
+                            line_parts.append(w_txt)
+                        elif idx == active_idx:
+                            letters = list(w_txt)
+                            n_letters = max(1, len(letters))
+                            type_ms = min(int(dur_ms * 0.7), max(120, 45 * n_letters))
+                            step = type_ms / n_letters
+                            typed = []
+                            for li, ch in enumerate(letters):
+                                t0 = int(li * step)
+                                typed.append(rf"{{\alpha&HFF&\t({t0},{t0 + 1},\alpha&H00&)}}{ch}")
+                            line_parts.append("".join(typed))
+                        else:
+                            # not typed yet: invisible but keeps its slot so the line never shifts sideways
+                            line_parts.append(r"{\alpha&HFF&}" + w_txt)
+                        continue
                     if idx == active_idx:
                         # Bouncing pop effect animation matching studio preview (scale 1.0 -> 1.16 pop -> 1.08 settle)
                         bounce_tag = (
@@ -3029,7 +3330,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     else:
                         line_parts.append(w_txt)
 
-                styled_line = " ".join(line_parts)
+                styled_line = ASS_WORD_SEP.join(line_parts)
                 # Lock position to sub_y with \q2\an{sub_align}\pos(center_x, sub_y)
                 events.append(
                     f"Dialogue: 0,{format_ass_timestamp(w_start)},{format_ass_timestamp(w_end)},SubStyle,,0,0,0,,{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})}}{styled_line}"
@@ -3037,7 +3338,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             # Keep caption text visible during natural speech pauses until next chunk starts
             if idle_slice and idle_slice[1] > idle_slice[0]:
-                unhighlighted_tail = " ".join(item["word_text"] for item in chunk)
+                unhighlighted_tail = ASS_WORD_SEP.join(item["word_text"] for item in chunk)
                 events.append(
                     f"Dialogue: 0,{format_ass_timestamp(idle_slice[0])},{format_ass_timestamp(idle_slice[1])},SubStyle,,0,0,0,,{{\\q2\\an{sub_align}\\pos({center_x},{sub_y})}}{unhighlighted_tail}"
                 )
@@ -3157,6 +3458,11 @@ def detect_video_saliency_and_motion_center(sampled_small_frames: List[Any]) -> 
     return 0.50, 0.35
 
 
+def normalize_aspect_ratio_for_shots(aspect_ratio: Optional[str]) -> bool:
+    """Per-shot framing currently drives the full-bleed 9:16 crop (the default short-form canvas)."""
+    return (aspect_ratio or "9:16").strip().lower() == "9:16"
+
+
 def detect_speaker_face_box(
     source_path: str,
     facecam_position: str = "auto",
@@ -3191,7 +3497,8 @@ def detect_speaker_face_box(
     elif pos == "right":
         return {"found": True, "cx": 0.65, "cy": 0.35, "w": 0.25, "h": 0.25}
 
-    is_streamer = streamer_preset in ["split_top_cam", "pip_corner"]
+    from backend.video.multi_layouts import FACECAM_PRESETS
+    is_streamer = streamer_preset in FACECAM_PRESETS
     default_cx = 0.85 if is_streamer else 0.50
     default_cy = 0.78 if is_streamer else 0.35
     default_res = {"found": False, "cx": default_cx, "cy": default_cy, "w": 0.22, "h": 0.25}
@@ -3458,11 +3765,20 @@ def detect_speaker_face_box(
                 return {"found": True, "is_corner_cam": True, "cx": 0.50, "cy": 0.35, "w": 0.22, "h": 0.25}
 
             # Check for dual speakers on opposite sides (interviews, podcasts, co-hosts)
-            left_speakers = [c for c in foreground_clusters if c["cx"] < 0.40 and len(c["pts"]) >= 3]
-            right_speakers = [c for c in foreground_clusters if c["cx"] > 0.60 and len(c["pts"]) >= 3]
+            def _avg_w(c):
+                return sum(p["w"] for p in c["pts"]) / len(c["pts"])
+
+            # Two real people side by side have similarly sized faces. A small face-like decoration
+            # (wall mask, poster, logo) must not count as a second speaker, or the crop lands between them.
+            left_speakers = [c for c in foreground_clusters if c["cx"] < 0.40 and len(c["pts"]) >= 3 and _avg_w(c) >= 0.06]
+            right_speakers = [c for c in foreground_clusters if c["cx"] > 0.60 and len(c["pts"]) >= 3 and _avg_w(c) >= 0.06]
             if left_speakers and right_speakers:
-                mid_cx = (max(left_speakers, key=lambda c: len(c["pts"]))["cx"] + max(right_speakers, key=lambda c: len(c["pts"]))["cx"]) / 2.0
-                return {"found": True, "cx": float(round(mid_cx, 3)), "cy": 0.35, "w": 0.25, "h": 0.25, "dual_speakers": True}
+                lead_l = max(left_speakers, key=lambda c: len(c["pts"]))
+                lead_r = max(right_speakers, key=lambda c: len(c["pts"]))
+                wl, wr = _avg_w(lead_l), _avg_w(lead_r)
+                if min(wl, wr) / max(wl, wr) >= 0.5:
+                    mid_cx = (lead_l["cx"] + lead_r["cx"]) / 2.0
+                    return {"found": True, "cx": float(round(mid_cx, 3)), "cy": 0.35, "w": 0.25, "h": 0.25, "dual_speakers": True}
 
             # Rank foreground candidates by: consistency * size * confidence * center prior
             def score_cluster(c):
@@ -3520,7 +3836,9 @@ def build_ffmpeg_filtergraph(
     ass_subtitles_path: Optional[str] = None,
     face_box: Optional[Dict[str, Any]] = None,
     title_y_percent: Optional[float] = None,
-    crop_x_percent: Optional[float] = None
+    crop_x_percent: Optional[float] = None,
+    input_label: str = "[0:v]",
+    zoom_filter: Optional[str] = None
 ) -> Tuple[str, str]:
     """
     Constructs the FFmpeg -filter_complex chain with proper aspect ratio center-cropping.
@@ -3537,7 +3855,9 @@ def build_ffmpeg_filtergraph(
         ass_subtitles_path=ass_subtitles_path,
         face_box=face_box,
         title_y_percent=title_y_percent,
-        crop_x_percent=crop_x_percent
+        crop_x_percent=crop_x_percent,
+        input_label=input_label,
+        zoom_filter=zoom_filter
     )
 
 
@@ -3683,7 +4003,33 @@ def render_clip_to_mp4(
     crop_x_percent: Optional[float] = None,
     title_x_percent: Optional[float] = 50.0,
     progress_callback: Optional[Callable[[float], None]] = None,
-    on_process_spawned: Optional[Callable[[subprocess.Popen], None]] = None
+    on_process_spawned: Optional[Callable[[subprocess.Popen], None]] = None,
+    # Editing options (clip-local seconds, see backend/video/edit_pipeline.py)
+    keep_segments: Optional[List[Tuple[float, float]]] = None,
+    zoom_windows: Optional[List[Tuple[float, float]]] = None,
+    zoom_strength: float = 1.12,
+    audio_cleanup: str = "off",
+    auto_split: bool = True,
+    smart_split: bool = False,
+    speaker_colors: bool = True,
+    gameplay_cams_top: bool = True,
+    speaker_badges: bool = False,
+    speaker_badge_side: str = "left",
+    speaker_badge_y: float = 15.5,
+    speaker_profiles: Optional[List[Dict[str, Any]]] = None,
+    shot_layouts: Optional[List[Dict[str, Any]]] = None,
+    card_faces: Optional[Dict[str, Any]] = None,
+    moments_plan: Optional[Dict[str, Any]] = None,
+    effect_sfx: bool = False,
+    progress_bar: bool = False,
+    normalize_loudness: bool = True,
+    duck_music: bool = True,
+    mute_windows: Optional[List[Tuple[float, float]]] = None,
+    handle_text: Optional[str] = None,
+    handle_size: int = 44,
+    handle_opacity: float = 0.6,
+    handle_x_percent: float = 50.0,
+    handle_y_percent: float = 55.0,
 ) -> str:
     """
     Renders the final 1080x1920 short-form video with layout, aspect ratio, titles, subtitles,
@@ -3706,7 +4052,8 @@ def render_clip_to_mp4(
                 "On macOS, install it with 'brew install ffmpeg-full' and restart the backend."
             )
 
-    is_streamer = streamer_preset in ["pip_corner", "split_top_cam"]
+    from backend.video.multi_layouts import FACECAM_PRESETS
+    is_streamer = streamer_preset in FACECAM_PRESETS
     default_cx = 0.85 if is_streamer else 0.50
     default_cy = 0.78 if is_streamer else 0.35
     face_box = {"found": False, "cx": default_cx, "cy": default_cy, "w": 0.22, "h": 0.25}
@@ -3719,7 +4066,105 @@ def render_clip_to_mp4(
             streamer_preset=streamer_preset
         )
 
+    from backend.video.edit_pipeline import build_audio_cleanup_chain, build_cut_filters, build_zoom_filter
+    has_orig_audio = check_has_audio(video_path)
+    cut_chains: List[str] = []
+    video_input_label = "[0:v]"
+    audio_source_label = "[0:a:0]"
+    if keep_segments:
+        cut_chains, video_input_label, cut_audio_label = build_cut_filters(keep_segments, has_orig_audio)
+        if cut_audio_label:
+            audio_source_label = cut_audio_label
+
+    # Gameplay + speakers (Discord / stream webcams): find the webcams and who talks when
+    if streamer_preset == "gameplay_speakers":
+        try:
+            from backend.video.gameplay_layout import detect_cams, remap_windows
+            gp = detect_cams(video_path, YUNET_MODEL_PATH)
+            if gp["cams"]:
+                rings = [remap_windows(w, keep_segments) for w in gp["rings"]]
+                face_box = {**face_box, "gameplay": {"cams": gp["cams"], "rings": rings, "top": gameplay_cams_top}}
+                logger.info(f"Gameplay layout: {len(gp['cams'])} webcam(s) at " +
+                            ", ".join(f"({c['cx']:.2f},{c['cy']:.2f})" for c in gp["cams"]))
+            else:
+                logger.info("Gameplay layout: no webcam found, using top facecam + gameplay split")
+                streamer_preset = "split_top_cam"
+        except Exception as gp_err:
+            logger.warning(f"Gameplay layout detection failed ({gp_err}); using split_top_cam")
+            streamer_preset = "split_top_cam"
+
+    detected_speakers: Dict[int, Dict[str, Any]] = {}
+    badge_specs: List[Tuple[str, str]] = []   # (png path, enable expression)
+    # Per-shot framing: multi-camera edits (podcasts) re-centre the speaker after every cut.
+    stacked_tiles = {"two_speaker": 2, "three_speaker": 3, "four_speaker": 4}.get(streamer_preset or "none", 0)
+    if (crop_x_percent is None and (stacked_tiles or (enable_face_tracking and streamer_preset == "none"))
+            and (stacked_tiles or normalize_aspect_ratio_for_shots(aspect_ratio))):
+        try:
+            from backend.video.shot_framing import detect_shot_framing, remap_shots
+            shots = detect_shot_framing(video_path, YUNET_MODEL_PATH, fallback_cx=float(face_box.get("cx", 0.5)),
+                                        fallback_cy=float(face_box.get("cy", 0.35)), allow_split=auto_split,
+                                        speakers_out=detected_speakers, force_tiles=stacked_tiles,
+                                        smart_split=smart_split and not stacked_tiles)
+            if shots and shot_layouts:
+                from backend.video.shot_framing import apply_layout_overrides
+                shots = apply_layout_overrides(shots, shot_layouts)
+                logger.info(f"Layout overrides applied ({len(shot_layouts)})")
+            if shots:
+                face_box = {**face_box, "shots": remap_shots(shots, keep_segments)}
+                if effect_sfx and moments_plan is not None:
+                    from backend.video.effects import shot_switch_times
+                    from backend.video.moments import sfx_events
+                    moments_plan["sfx"] = sfx_events(moments_plan, shot_switch_times(face_box["shots"]))
+                if speaker_colors and ass_subtitles_path and os.path.exists(ass_subtitles_path):
+                    from backend.video.shot_framing import recolor_ass_by_speaker
+                    n = recolor_ass_by_speaker(ass_subtitles_path, face_box["shots"])
+                    if n:
+                        logger.info(f"Speaker colours applied to {n} caption lines")
+                if speaker_badges and len(detected_speakers) >= 2:
+                    from backend.video.shot_framing import match_speaker_names
+                    from backend.video.speaker_badges import badge_windows, render_badge_png, speaker_ring_color
+                    names = match_speaker_names(detected_speakers, speaker_profiles or [])
+                    stamp = int(time.time() * 1000)
+                    for sid, info in detected_speakers.items():
+                        if float(info.get("seconds") or 0) < 2.0:
+                            continue  # extras passing through the frame
+                        wins = badge_windows(face_box["shots"], sid)
+                        if not wins:
+                            continue
+                        png = render_badge_png(info.get("photo"), names.get(sid, ""), speaker_ring_color(sid),
+                                               str(TEMP_DIR / f"badge_{stamp}_{sid}.png"), font_getter=get_font,
+                                               mirror=str(speaker_badge_side).lower() == "right")
+                        if png:
+                            badge_specs.append((png, "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in wins)))
+                logger.info(f"Per-shot framing: {len(shots)} shots -> " + ", ".join(f"{s['start']:.1f}s@{s['cx']:.2f}" for s in shots))
+        except Exception as shot_err:
+            logger.warning(f"Per-shot framing skipped: {shot_err}")
+
+    # Brand label hook (SECUIL): lay it out where it covers no face during the seconds it is on screen
+    if card_faces and ass_subtitles_path and os.path.exists(ass_subtitles_path) and aspect_ratio == "9:16":
+        try:
+            from backend.services.brands import face_bands_from_shots, relayout_label
+            until = float(card_faces.get("until") or 4.0)
+            bands = face_bands_from_shots(face_box.get("shots") or [], float(face_box.get("cy", 0.38)), until)
+            bands += [tuple(b) for b in (card_faces.get("extra_bands") or [])]
+            placed = relayout_label(ass_subtitles_path, bands, card_faces.get("style", "SecHook"))
+            if placed:
+                logger.info(f"Hook label placed in the {placed['slot']} slot (y={placed['top']}, {placed['size']}px, "
+                            f"{len(placed['lines'])} lines) away from {len(bands)} face band(s)")
+        except Exception as card_err:
+            logger.warning(f"Hook label placement skipped: {card_err}")
+
+    zoom_filter = None
+    punch_windows = list((moments_plan or {}).get("punch") or [])
+    if (zoom_windows or punch_windows) and streamer_preset == "none":
+        canvas_w_z = 1920 if aspect_ratio == "16:9_landscape" else 1080
+        canvas_h_z = 1080 if aspect_ratio == "16:9_landscape" else 1920
+        zoom_filter = build_zoom_filter(zoom_windows or [], canvas_w_z, canvas_h_z, strength=zoom_strength,
+                                        punch=[tuple(w) for w in punch_windows])
+
     filter_complex, out_video_map = build_ffmpeg_filtergraph(
+        input_label=video_input_label,
+        zoom_filter=zoom_filter,
         aspect_ratio=aspect_ratio,
         background_style=background_style,
         face_center_ratio=float(face_box.get("cx", 0.5)),
@@ -3732,7 +4177,7 @@ def render_clip_to_mp4(
         crop_x_percent=crop_x_percent
     )
 
-    filter_chains = [filter_complex]
+    filter_chains = [*cut_chains, filter_complex]
     extra_input_args = []
     input_idx_counter = 1
     dur = max(1.0, float(clip_duration))
@@ -3755,6 +4200,61 @@ def render_clip_to_mp4(
         overlay_title_cmd = f"{out_video_map}[{t_idx}:v]overlay=0:0{enable_expr}[v_with_title_overlay]"
         filter_chains.append(overlay_title_cmd)
         out_video_map = "[v_with_title_overlay]"
+
+    # 1b. Optional "who is talking" badges (round face photo + name) while each speaker is on screen
+    if badge_specs:
+        from backend.video.speaker_badges import BADGE_X, BADGE_Y_PERCENT
+        canvas_h_b = 1080 if aspect_ratio == "16:9_landscape" else 1920
+        badge_y = int(canvas_h_b * max(3.0, min(85.0, float(speaker_badge_y or BADGE_Y_PERCENT))) / 100.0)
+        badge_x = f"main_w-overlay_w-{BADGE_X}" if str(speaker_badge_side).lower() == "right" else str(BADGE_X)
+        for k, (png, enable) in enumerate(badge_specs):
+            b_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-loop", "1", "-t", f"{dur + 1:.2f}", "-i", str(png)])
+            filter_chains.append(
+                f"{out_video_map}[{b_idx}:v]overlay=x={badge_x}:y={badge_y}:shortest=0:eof_action=pass:"
+                f"enable='{enable}'[v_badge{k}]"
+            )
+            out_video_map = f"[v_badge{k}]"
+
+    # 1c. AI moments: emoji next to keyword pop-ups, B-roll cards (fade + slide)
+    if moments_plan:
+        from backend.video.effects import overlay_chain
+        fx_n = 0
+        for item in moments_plan.get("overlays", []):
+            vid = item.get("video")
+            if vid and os.path.exists(vid):
+                # Library video B-roll: framed card that plays from its start during [start, end]
+                a_v, b_v = float(item["start"]), float(item["end"])
+                v_idx = input_idx_counter
+                input_idx_counter += 1
+                extra_input_args.extend(["-t", f"{b_v - a_v + 0.2:.2f}", "-i", str(vid)])
+                filter_chains.append(
+                    f"[{v_idx}:v]scale=780:-2,pad=iw+24:ih+24:12:12:white,format=rgba,"
+                    f"setpts=PTS-STARTPTS+{a_v:.3f}/TB,fade=t=in:st={a_v:.3f}:d=0.14:alpha=1,"
+                    f"fade=t=out:st={max(a_v + 0.05, b_v - 0.18):.3f}:d=0.18:alpha=1[fxv{fx_n}];"
+                    f"{out_video_map}[fxv{fx_n}]overlay=x={item.get('x', '(main_w-overlay_w)/2')}:y={item.get('y', '230')}:"
+                    f"eof_action=pass:enable='between(t,{a_v:.3f},{b_v:.3f})'[v_fx{fx_n}]"
+                )
+                out_video_map = f"[v_fx{fx_n}]"
+                fx_n += 1
+                continue
+            png = item.get("png")
+            if not png or not os.path.exists(png):
+                continue
+            fx_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-loop", "1", "-t", f"{dur + 1:.2f}", "-i", str(png)])
+            filter_chains.append(overlay_chain(fx_idx, out_video_map, f"[v_fx{fx_n}]", float(item["start"]), float(item["end"]),
+                                               str(item.get("x", "(main_w-overlay_w)/2")), str(item.get("y", "300"))))
+            out_video_map = f"[v_fx{fx_n}]"
+            fx_n += 1
+
+    # 1d. Progress bar at the top that fills over the clip
+    if progress_bar and aspect_ratio != "16:9_landscape":
+        from backend.video.finishing import progress_bar_chain
+        filter_chains.append(progress_bar_chain(out_video_map, "[v_progress]", dur))
+        out_video_map = "[v_progress]"
 
     # 2. Apply Watermark Overlay
     if watermark_enabled and float(watermark_size) > 0:
@@ -3827,16 +4327,42 @@ def render_clip_to_mp4(
                 filter_chains.append(drawtext_cmd)
                 out_video_map = "[v_watermarked]"
 
+    # 2b. Text handle (@account): its own position / size, shown together with any image watermark
+    if handle_text and handle_text.strip():
+        h_png = render_text_watermark_png(
+            text=handle_text.strip(),
+            output_png_path=str(TEMP_DIR / f"handle_{int(time.time() * 1000)}.png"),
+            font_name="Montserrat",
+            font_size=max(14, min(300, int(handle_size or 44))),
+            border_width=max(2, int((handle_size or 44) * 0.055)),
+        )
+        if h_png and os.path.exists(h_png):
+            h_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-i", str(h_png)])
+            h_op = max(0.05, min(1.0, float(handle_opacity)))
+            filter_chains.append(f"[{h_idx}:v]format=rgba,colorchannelmixer=aa={h_op:.2f}[handle_proc]")
+            filter_chains.append(
+                f"{out_video_map}[handle_proc]overlay=x='main_w*{float(handle_x_percent) / 100.0:.4f}-overlay_w/2':"
+                f"y='main_h*{float(handle_y_percent) / 100.0:.4f}-overlay_h/2':eval=init[v_handle]"
+            )
+            out_video_map = "[v_handle]"
+
     # 2. Audio Processing (Original Audio with Boost, BGM with start offset, and Hook SFX at frame 0)
     audio_inputs_to_mix = []
-    has_orig_audio = check_has_audio(video_path)
     if has_orig_audio:
         orig_vol = max(0.0, min(2.0, float(original_audio_volume)))
+        cleanup_chain = build_audio_cleanup_chain(audio_cleanup)
+        cleanup_part = f",{cleanup_chain}" if cleanup_chain else ""
+        if mute_windows:
+            # censored words: silence the voice (a bleep cue is mixed in separately)
+            en = "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in mute_windows[:60])
+            cleanup_part += f",volume=0:enable='{en}'"
         if abs(orig_vol - 1.0) > 0.01:
-            filter_chains.append(f"[0:a:0]asetpts=PTS-STARTPTS,volume={orig_vol:.3f}[v_orig_boosted]")
+            filter_chains.append(f"{audio_source_label}asetpts=PTS-STARTPTS{cleanup_part},volume={orig_vol:.3f}[v_orig_boosted]")
             audio_inputs_to_mix.append("[v_orig_boosted]")
         else:
-            filter_chains.append("[0:a:0]asetpts=PTS-STARTPTS[v_orig_pts]")
+            filter_chains.append(f"{audio_source_label}asetpts=PTS-STARTPTS{cleanup_part}[v_orig_pts]")
             audio_inputs_to_mix.append("[v_orig_pts]")
 
     dur = max(1.0, float(clip_duration))
@@ -3852,9 +4378,19 @@ def render_clip_to_mp4(
 
         vol = max(0.0, min(1.0, float(bgm_volume)))
         fade_st = max(0.0, dur - 1.5)
-        filter_chains.append(
-            f"[{bgm_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.3f},afade=t=out:st={fade_st:.2f}:d=1.5[bgm_proc]"
-        )
+        if duck_music and audio_inputs_to_mix:
+            # Ducking: the voice drives a compressor on the music, so the music dips whenever someone talks
+            voice = audio_inputs_to_mix[0]
+            filter_chains.append(f"{voice}asplit=2[v_voice_main][v_voice_sc]")
+            audio_inputs_to_mix[0] = "[v_voice_main]"
+            filter_chains.append(
+                f"[{bgm_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.3f},afade=t=out:st={fade_st:.2f}:d=1.5[bgm_raw];"
+                f"[bgm_raw][v_voice_sc]sidechaincompress=threshold=0.03:ratio=8:attack=25:release=400:makeup=1[bgm_proc]"
+            )
+        else:
+            filter_chains.append(
+                f"[{bgm_idx}:a]asetpts=PTS-STARTPTS,volume={vol:.3f},afade=t=out:st={fade_st:.2f}:d=1.5[bgm_proc]"
+            )
         audio_inputs_to_mix.append("[bgm_proc]")
 
     # Hook SFX input placed at the very first frame (t=0)
@@ -3868,6 +4404,24 @@ def render_clip_to_mp4(
             f"[{sfx_idx}:a]asetpts=PTS-STARTPTS,atrim=end={dur:.2f},volume={sfx_vol:.3f}[sfx_proc]"
         )
         audio_inputs_to_mix.append("[sfx_proc]")
+
+    # AI moment sound cues (ding / boom / whoosh), each delayed to its moment
+    if moments_plan and has_orig_audio and (effect_sfx or moments_plan.get("bleeps")):
+        from backend.video.effects import SFX_VOLUME, sfx_path
+        cues = (list(moments_plan.get("sfx", [])[:16]) if effect_sfx else []) + \
+            [(a, "bleep") for a, _ in (moments_plan.get("bleeps") or [])[:30]]
+        bleep_len = {round(a, 3): b - a for a, b in (moments_plan.get("bleeps") or [])}
+        for n_sfx, (t_sfx, kind) in enumerate(cues):
+            wav = sfx_path(kind)
+            if not wav or t_sfx >= dur - 0.1:
+                continue
+            s_idx = input_idx_counter
+            input_idx_counter += 1
+            extra_input_args.extend(["-i", wav])
+            ms = int(max(0.0, float(t_sfx)) * 1000)
+            trim = f"atrim=0:{max(0.08, bleep_len.get(round(t_sfx, 3), 0.4)):.3f}," if kind == "bleep" else ""
+            filter_chains.append(f"[{s_idx}:a]{trim}adelay={ms}|{ms},volume={SFX_VOLUME.get(kind, 0.5):.2f}[fxa{n_sfx}]")
+            audio_inputs_to_mix.append(f"[fxa{n_sfx}]")
 
     # Mix audio streams together
     if len(audio_inputs_to_mix) > 1:
@@ -3885,6 +4439,12 @@ def render_clip_to_mp4(
             out_audio_map = "[a_final]"
     else:
         out_audio_map = "0:a:0?"
+
+    # Loudness: -14 LUFS / -1.5 dBTP, the level TikTok, Reels and Shorts play at (no jumps between clips)
+    if normalize_loudness and out_audio_map != "0:a:0?":
+        src = "[0:a:0]" if out_audio_map == "0:a:0" else out_audio_map
+        filter_chains.append(f"{src}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a_loud]")
+        out_audio_map = "[a_loud]"
 
     final_filter_complex = ";".join(filter_chains)
 
@@ -4004,6 +4564,70 @@ def render_clip_to_mp4(
     return str(output_mp4_path)
 
 
+def preview_clip_file(video_url: str, video_id: str, start: float, end: float,
+                      cookies_content: Optional[str] = None) -> Optional[str]:
+    """
+    Small (<=360p, no audio) copy of [start, end) of the source, used to compute the framing timeline the
+    Studio preview follows. Cached in TEMP_DIR/frames. Time base: 0.0 = ``start`` (keyframes forced at the
+    cut so the timeline lines up with the preview player).
+    """
+    frames_dir = TEMP_DIR / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = re.sub(r'[^a-zA-Z0-9_-]', '_', video_id)
+    out = frames_dir / f"pv_{safe_id}_{start:.2f}_{end:.2f}.mp4"
+    if out.exists() and out.stat().st_size > 10000:
+        return str(out)
+    dur = max(1.0, end - start)
+
+    local_source = None
+    clean_vurl = urllib.parse.unquote(video_url.strip()) if video_url else ""
+    clean_vbase = os.path.basename(clean_vurl.split("?")[0]) if clean_vurl else ""
+    if clean_vurl and os.path.exists(clean_vurl):
+        local_source = Path(clean_vurl)
+    elif clean_vbase and (UPLOADS_DIR / clean_vbase).exists():
+        local_source = UPLOADS_DIR / clean_vbase
+    elif (UPLOADS_DIR / f"{safe_id}.mp4").exists():
+        local_source = UPLOADS_DIR / f"{safe_id}.mp4"
+
+    tmp = frames_dir / f"pvsrc_{safe_id}_{int(start * 100)}.mp4"
+    src_offset = 0.0
+    try:
+        if local_source is not None:
+            src, src_offset = local_source, start
+        else:
+            from backend.utils.text import is_twitch_url, extract_twitch_info, get_twitch_canonical_url
+            if video_url and is_twitch_url(video_url):
+                tw = extract_twitch_info(video_url)
+                url = get_twitch_canonical_url(tw) if tw else video_url.strip()
+            else:
+                url = video_url.strip() if video_url and video_url.startswith("http") else f"https://www.youtube.com/watch?v={video_id}"
+            with ephemeral_cookies_file(cookies_content) as temp_cookies:
+                base_cmd = get_yt_dlp_base_cmd(include_cookies=True, cookies_path=temp_cookies)
+                subprocess.run([
+                    *base_cmd, "-f", "18/best[height<=480]/best",
+                    "--download-sections", f"*{format_section_time(start)}-{format_section_time(end)}",
+                    "--force-keyframes-at-cuts", "-o", str(tmp), "--no-warnings", url,
+                ], capture_output=True, text=True, timeout=max(60, int(dur * 3)))
+            if not (tmp.exists() and tmp.stat().st_size > 10000):
+                return None
+            src = tmp
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{src_offset:.3f}", "-i", str(src),
+            "-t", f"{dur:.3f}", "-an", "-vf", "scale='min(640,iw)':-2", "-c:v", "libx264", "-preset", "ultrafast",
+            "-crf", "30", str(out),
+        ], capture_output=True, timeout=max(60, int(dur * 2)))
+    except Exception as e:
+        logger.warning(f"Preview clip extraction failed: {e}")
+        return None
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+    return str(out) if out.exists() and out.stat().st_size > 10000 else None
+
+
 def extract_clip_frame(video_url: str, video_id: str, timestamp: float = 0.0, cookies_content: Optional[str] = None) -> Optional[str]:
     """
     Extracts a single JPEG image frame at timestamp for the real video preview.
@@ -4061,13 +4685,25 @@ def extract_clip_frame(video_url: str, video_id: str, timestamp: float = 0.0, co
         if frame_path.exists() and frame_path.stat().st_size > 500:
             return str(frame_path)
 
-    # 1. Check local sliced clips or exports
+    # 1. Check local sliced clips or exports. Only a file whose time range CONTAINS the requested timestamp
+    #    may be used (seeking to the matching offset inside it); grabbing second 1 of any cached clip of
+    #    this video returned frames from a different moment, so the preview framed the wrong person.
     local_candidates = list(TEMP_DIR.glob(f"*{safe_id}*.mp4")) + list(EXPORTS_DIR.glob(f"*{safe_id}*.mp4"))
+    range_re = re.compile(rf"(?:{re.escape(safe_id)}_clip_|clip_bahan_{re.escape(safe_id)}_)(\d+(?:\.\d+)?)_(\d+(?:\.\d+)?)")
     for candidate in local_candidates:
-        if candidate.exists() and candidate.stat().st_size > 10000 and "slice_" not in candidate.name and is_valid_mp4(candidate):
+        if not (candidate.exists() and candidate.stat().st_size > 10000 and "slice_" not in candidate.name):
+            continue
+        m = range_re.search(candidate.name)
+        if not m:
+            continue  # unknown time base (rendered output, etc.): never guess
+        seg_start, seg_end = float(m.group(1)), float(m.group(2))
+        if not (seg_start <= target_ts < seg_end) or not is_valid_mp4(candidate):
+            continue
+        offset = max(0.0, target_ts - seg_start)
+        if True:
             cmd = [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-ss", "00:00:01.00",
+                "-ss", f"{offset:.2f}",
                 "-i", str(candidate),
                 "-vframes", "1",
                 "-strict", "-1",
@@ -4129,10 +4765,11 @@ def extract_clip_frame(video_url: str, video_id: str, timestamp: float = 0.0, co
     except Exception as e:
         logger.warning(f"Slice frame extraction failed for {video_id}: {e}")
 
-    # 3. Check any existing frame for this video in frames_dir as fallback
-    existing_frames = list(frames_dir.glob(f"{safe_id}_*.jpg"))
-    if existing_frames:
-        return str(existing_frames[0])
+    # 3. Fallback: an existing frame of this video taken within 2 seconds of the requested time
+    for near in (sec - 1, sec + 1, sec - 2, sec + 2):
+        near_path = frames_dir / f"{safe_id}_{near}.jpg"
+        if near_path.exists() and near_path.stat().st_size > 2000:
+            return str(near_path)
 
     # 4. Instant high-res thumbnail fallback (guarantees frame preview NEVER gets stuck)
     try:

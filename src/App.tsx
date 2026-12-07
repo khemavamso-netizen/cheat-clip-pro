@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
+import { useLinkQueue } from './hooks/useLinkQueue';
+import { PLATFORM_SAFE_ZONE, getAutoFinishAfterAnalysis, getSavedAutoFinishCount, getSavedAutoFinishPlatform } from './services/autoFinishSettings';
 import { hasStoredCookies } from './utils/cookieUtils';
 import { isLocalEnvironment } from './utils/deviceUtils';
 import { AppFooter } from './components/layout/AppFooter';
@@ -10,6 +12,8 @@ import { WorkflowTabs } from './components/layout/WorkflowTabs';
 import { SourceInputTab } from './components/tabs/SourceInputTab';
 import { RecommendedClipsTab } from './components/tabs/RecommendedClipsTab';
 import { ClipStudioTab } from './components/tabs/ClipStudioTab';
+import type { LaunchOverrides } from './components/ClipStudioSection';
+import type { CompileClip } from './components/CompilePanel';
 import { LanguageConfirmModal } from './components/modals/LanguageConfirmModal';
 import { ClipperMaintenanceModal } from './components/modals/ClipperMaintenanceModal';
 import { DeveloperPasscodeModal } from './components/modals/DeveloperPasscodeModal';
@@ -25,6 +29,7 @@ import { useAiModels } from './hooks/useAiModels';
 import { useVideoAnalysis } from './hooks/useVideoAnalysis';
 import { useDevAccess } from './hooks/useDevAccess';
 import { useBatchRender } from './hooks/useBatchRender';
+import ShortcutHelp from './components/ShortcutHelp';
 
 // Lazy-loaded modals to minimize initial bundle size and speed up page load
 const CookiesModal = lazy(() =>
@@ -188,6 +193,7 @@ export default function App() {
     uploadedVideoFile: form.uploadedVideoFile,
     uploadedVideoInfo: form.uploadedVideoInfo,
     setUploadedVideoInfo: form.setUploadedVideoInfo,
+    setUploadedVideoFile: form.setUploadedVideoFile,
     setIsUploadingVideo: form.setIsUploadingVideo,
     apiKey: form.apiKey,
     apiProvider: form.apiProvider,
@@ -220,8 +226,8 @@ export default function App() {
   // Source type helper
   const isCurrentVideoYouTube = useCallback(() => {
     if (form.sourceMode === 'upload' || form.sourceMode === 'gdrive' || form.sourceMode === 'twitch') return false;
-    if (result?.source_type === 'upload' || result?.source_type === 'gdrive' || result?.source_type === 'twitch') return false;
-    if (result?.video_id?.startsWith('upload_') || result?.video_id?.startsWith('gdrive_') || result?.video_id?.startsWith('twitch_')) return false;
+    if (result?.source_type === 'upload' || (result?.source_type === 'gdrive' || result?.source_type === 'tiktok' || result?.source_type === 'instagram') || result?.source_type === 'twitch') return false;
+    if (result?.video_id?.startsWith('upload_') || /^(gdrive|tiktok|ig)_/.test(result?.video_id ?? '') || result?.video_id?.startsWith('twitch_')) return false;
     if (result?.video_url?.includes('/api/video/') || result?.video_url?.includes('twitch.tv')) return false;
     return true;
   }, [form.sourceMode, result?.source_type, result?.video_id, result?.video_url]);
@@ -260,6 +266,51 @@ export default function App() {
     setMarkedClips(updated);
     localStorage.setItem(`marked_clips_${result.video_id}`, JSON.stringify(updated));
   }, [markedClips, result]);
+
+  // One-click "finished product": mark the top-N clips by virality, open Studio and let it launch
+  // the render with the current Studio settings (9:16, captions, title).
+  const [autoFinishToken, setAutoFinishToken] = useState(0);
+  const [autoFinishSafeZone, setAutoFinishSafeZone] = useState<'tiktok' | 'reels' | 'universal'>('universal');
+  const handleAutoFinish = useCallback((count: number) => {
+    if (!result?.video_id || !result.clips?.length) return;
+    const top = [...result.clips]
+      .sort((a, b) => (b.virality_score || 0) - (a.virality_score || 0))
+      .slice(0, Math.max(1, count));
+    const updated: Record<string, boolean> = {};
+    top.forEach(c => { updated[`${c.start_time}_${c.end_time}`] = true; });
+    setMarkedClips(updated);
+    localStorage.setItem(`marked_clips_${result.video_id}`, JSON.stringify(updated));
+    setAutoFinishSafeZone(PLATFORM_SAFE_ZONE[getSavedAutoFinishPlatform()]);
+    setWorkflowTab('clipper');
+    setAutoFinishToken(t => t + 1);
+  }, [result]);
+  // Highlight reel / cross-video compilation: open Studio and render the given moments as one video
+  const [launchOverrides, setLaunchOverrides] = useState<LaunchOverrides | undefined>(undefined);
+  const handleCompileRender = useCallback((clips: CompileClip[], title: string) => {
+    if (!clips.length) return;
+    setLaunchOverrides({ clips, renderMode: 'merged', compilationTitle: title, transitionWhoosh: true });
+    setAutoFinishSafeZone(PLATFORM_SAFE_ZONE[getSavedAutoFinishPlatform()]);
+    setWorkflowTab('clipper');
+    setAutoFinishToken(t => t + 1);
+  }, []);
+  const handleAutoLaunchHandled = useCallback(() => { setAutoFinishToken(0); setLaunchOverrides(undefined); }, []);
+
+  // Auto-finish right after a fresh analysis when the Source-tab switch is on
+  const analysisLoading = analysis.loading;
+  const wasAnalyzingRef = useRef(false);
+  const autoFinishedRunRef = useRef(0);
+  const { analyzeRunIdRef, lastAnalyzeOkRef } = analysis;
+  useEffect(() => {
+    const finished = wasAnalyzingRef.current && !analysisLoading;
+    wasAnalyzingRef.current = analysisLoading;
+    // Only after a real, successful analysis run (not when opening an entry from History), once per run
+    const runId = analyzeRunIdRef.current;
+    if (!finished || runId === autoFinishedRunRef.current) return;
+    autoFinishedRunRef.current = runId; // every finished run is handled once, rendered or not
+    if (lastAnalyzeOkRef.current && result?.clips?.length && getAutoFinishAfterAnalysis()) {
+      handleAutoFinish(getSavedAutoFinishCount());
+    }
+  }, [analysisLoading, result, handleAutoFinish, analyzeRunIdRef, lastAnalyzeOkRef]);
 
   // Raw downloads hook
   const rawDownload = useRawDownload({
@@ -313,6 +364,30 @@ export default function App() {
     loading: analysis.loading,
     isCurrentVideoYouTube,
     setCookieWarningState,
+    notify: setToastMessage,
+  });
+
+  // Multi-link queue: analyse many YouTube / TikTok / Instagram / Drive links one after another
+  const queueErrorRef = useRef<string | null>(null);
+  const queueClipCountRef = useRef(0);
+  const renderBusyRef = useRef(false);
+  useEffect(() => { queueErrorRef.current = analysis.error; }, [analysis.error]);
+  useEffect(() => { queueClipCountRef.current = result?.clips?.length ?? 0; }, [result]);
+  useEffect(() => {
+    const status = batchProgress?.overall_status;
+    renderBusyRef.current = isLaunchingRender || status === 'running' || status === 'cancelling';
+  }, [isLaunchingRender, batchProgress]);
+  const waitingForUserRef = useRef(false);
+  useEffect(() => { waitingForUserRef.current = cookieWarningState.isOpen; }, [cookieWarningState.isOpen]);
+  const linkQueue = useLinkQueue({
+    analyze: analysis.handleAnalyze,
+    lastAnalyzeOkRef: analysis.lastAnalyzeOkRef,
+    errorRef: queueErrorRef,
+    clipCountRef: queueClipCountRef,
+    autoRenderEnabled: getAutoFinishAfterAnalysis,
+    renderBusyRef,
+    cancel: analysis.handleCancelAnalyze,
+    waitingForUserRef,
   });
 
   // Deselect active video action
@@ -447,6 +522,7 @@ export default function App() {
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
       />
 
+      <ShortcutHelp labels={t.shortcuts} />
       <div className="app-container">
         <WorkflowTabs
           workflowTab={workflowTab}
@@ -461,6 +537,7 @@ export default function App() {
           onNavigateToClipper={handleNavigateToClipper}
           onDeselectActiveVideo={handleDeselectActiveVideo}
           onResetAdminStatus={handleResetAdminStatus}
+          renderRefreshKey={batchProgress?.overall_status}
         />
 
         {/* Tab 01: SOURCE INPUT SECTION */}
@@ -486,6 +563,7 @@ export default function App() {
           setToastMessage={setToastMessage}
           error={analysis.error}
           setError={analysis.setError}
+          linkQueue={linkQueue}
         />
 
         {/* Tab 02: CLIPS / HISTORY SECTION */}
@@ -513,9 +591,14 @@ export default function App() {
           toggleMarkedClip={toggleMarkedClip}
           toggleAllMarkedClips={toggleAllMarkedClips}
           setTrimmerClip={setTrimmerClip}
+          replaceClip={clipActions.replaceClip}
           leftPanelHeight={leftPanelHeight}
           leftPanelRef={leftPanelRef}
           setWorkflowTab={setWorkflowTab}
+          onAutoFinish={handleAutoFinish}
+          history={historyOps.history}
+          onCompileRender={handleCompileRender}
+          isRendering={isLaunchingRender}
         />
 
         {/* Tab 03: CLIP STUDIO TAB */}
@@ -547,6 +630,10 @@ export default function App() {
           allowAppUpdates={allowAppUpdates}
           onOpenCookiesModal={() => setIsCookiesModalOpen(true)}
           onBackToClips={() => setWorkflowTab('clips')}
+          autoLaunchToken={autoFinishToken}
+          autoLaunchSafeZone={autoFinishSafeZone}
+          autoLaunchOverrides={launchOverrides}
+          onAutoLaunchHandled={handleAutoLaunchHandled}
         />
 
         {/* Standard Clean Footer */}

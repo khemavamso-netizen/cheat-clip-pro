@@ -1,6 +1,8 @@
 import React, { Suspense, lazy } from 'react';
 import { Wrench } from 'lucide-react';
 import type { AnalyzeResponse, ViralClip, BatchRenderProgress, SourcePrepProgress } from '../../types';
+import type { LaunchOverrides } from '../ClipStudioSection';
+import { sourceUrlFor } from '../../utils/sourceUrl';
 
 const ClipStudioSection = lazy(() =>
   import('../ClipStudioSection').then(m => ({ default: m.ClipStudioSection }))
@@ -27,12 +29,15 @@ export interface ClipStudioTabProps {
   allowAppUpdates: boolean;
   onOpenCookiesModal: () => void;
   onBackToClips: () => void;
+  autoLaunchToken?: number;
+  autoLaunchSafeZone?: 'tiktok' | 'reels' | 'universal';
+  autoLaunchOverrides?: LaunchOverrides;
+  onAutoLaunchHandled?: () => void;
 }
 
 export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
   isActive,
   result,
-  url,
   isLocalhost,
   isDevUnlocked,
   activeClip,
@@ -50,7 +55,12 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
   allowAppUpdates,
   onOpenCookiesModal,
   onBackToClips,
+  autoLaunchToken,
+  autoLaunchSafeZone,
+  autoLaunchOverrides,
+  onAutoLaunchHandled,
 }) => {
+  const [studioMountKey, setStudioMountKey] = React.useState(0);
   if (!result) return null;
 
   return (
@@ -63,7 +73,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
             textAlign: 'center',
             background: 'linear-gradient(180deg, rgba(20, 15, 30, 0.95), rgba(10, 8, 16, 0.98))',
             border: '1.5px solid rgba(217, 70, 239, 0.4)',
-            boxShadow: '0 0 30px rgba(217, 70, 239, 0.2)',
+            boxShadow: 'none',
             maxWidth: '680px',
             margin: '2rem auto',
           }}
@@ -79,7 +89,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
               background: 'rgba(217, 70, 239, 0.15)',
               border: '1px solid #d946ef',
               marginBottom: '1.25rem',
-              boxShadow: '0 0 15px rgba(217, 70, 239, 0.4)',
+              boxShadow: 'none',
             }}
           >
             <Wrench size={32} color="#d946ef" />
@@ -89,7 +99,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
               fontSize: '1.25rem',
               fontFamily: 'var(--font-mono)',
               fontWeight: 800,
-              color: '#fff',
+              color: 'var(--text-primary)',
               marginBottom: '0.8rem',
               letterSpacing: '0.04em',
             }}
@@ -98,7 +108,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
           </h3>
           <p
             style={{
-              color: '#cbd5e1',
+              color: 'var(--text-primary)',
               fontSize: '0.92rem',
               lineHeight: 1.6,
               maxWidth: '540px',
@@ -112,7 +122,7 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
               padding: '1rem',
               background: 'rgba(217, 70, 239, 0.08)',
               border: '1px solid rgba(217, 70, 239, 0.3)',
-              color: '#f8fafc',
+              color: 'var(--text-primary)',
               fontSize: '0.85rem',
               lineHeight: 1.5,
               maxWidth: '540px',
@@ -164,7 +174,9 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
           }
         >
           <ClipStudioSection
-            videoUrl={result.video_url || url}
+            key={studioMountKey}
+            onRequestRemount={() => setStudioMountKey((k) => k + 1)}
+            videoUrl={result.video_url || sourceUrlFor(result)}
             videoId={result.video_id}
             allClips={result.clips}
             transcript={result.transcript || []}
@@ -183,6 +195,10 @@ export const ClipStudioTab: React.FC<ClipStudioTabProps> = ({
             allowAppUpdates={allowAppUpdates}
             onOpenCookiesModal={onOpenCookiesModal}
             onBackToClips={onBackToClips}
+            autoLaunchToken={autoLaunchToken}
+            autoLaunchSafeZone={autoLaunchSafeZone}
+            autoLaunchOverrides={autoLaunchOverrides}
+            onAutoLaunchHandled={onAutoLaunchHandled}
           />
         </Suspense>
       )}

@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from backend.services.clip_registry import source_folder_name
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
@@ -40,9 +41,15 @@ router = APIRouter(tags=["Render"])
 
 
 @router.post("/api/render-batch")
-async def start_batch_render(request: RenderBatchRequest, background_tasks: BackgroundTasks):
+async def start_batch_render(request: RenderBatchRequest, background_tasks: BackgroundTasks, http_request: Request):
     if not request.clips:
         raise HTTPException(status_code=400, detail="No clips provided for rendering")
+    # Local AI engines (CLI tools on this machine, 9router's auto-detected key) only for requests from this computer
+    engine = getattr(request.settings, "ai_engine", None) if request.settings else None
+    if engine and str(engine.get("api_provider") or "").lower() in ("cli", "ninerouter"):
+        host = http_request.client.host if http_request.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            request.settings.ai_engine = None
 
     batch_id = f"batch_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     CANCELLED_BATCH_IDS.discard(batch_id)
@@ -76,7 +83,8 @@ async def start_batch_render(request: RenderBatchRequest, background_tasks: Back
             "clips": clips_status,
             "zip_url": None,
             "is_merged": True,
-            "merged_segments_count": len(request.clips)
+            "merged_segments_count": len(request.clips),
+            "source_folder": source_folder_name(request.source_title, request.video_id),
         }
     else:
         for idx, c in enumerate(request.clips):
@@ -96,7 +104,8 @@ async def start_batch_render(request: RenderBatchRequest, background_tasks: Back
             "overall_status": "running",
             "clips": clips_status,
             "zip_url": None,
-            "is_merged": False
+            "is_merged": False,
+            "source_folder": source_folder_name(request.source_title, request.video_id),
         }
 
     BATCH_REQUESTS[batch_id] = request
@@ -330,6 +339,12 @@ def get_hardware_acceleration_status():
                 "label": "Intel QuickSync",
                 "sub": "Intel Arc & UHD Hardware Acceleration",
                 "available": support.get("qsv", False),
+            },
+            {
+                "id": "videotoolbox",
+                "label": "Apple VideoToolbox",
+                "sub": "Mac GPU / media engine hardware encoding",
+                "available": support.get("videotoolbox", False),
             },
             {
                 "id": "cpu",

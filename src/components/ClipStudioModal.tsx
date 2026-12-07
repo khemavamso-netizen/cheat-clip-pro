@@ -114,7 +114,7 @@ export const ClipStudioModal: React.FC<ClipStudioModalProps> = ({
         {/* Header */}
         <div className="studio-modal-header">
           <div className="studio-header-title">
-            <div className="studio-icon-badge">&gt;_</div>
+            <div className="studio-icon-badge">✦</div>
             <div>
               <div className="studio-title-row">
                 <h2>{t.studio.heading}</h2>
@@ -680,7 +680,7 @@ export const ClipStudioModal: React.FC<ClipStudioModalProps> = ({
                             </svg>
                             <span className="pip-skeleton-text">CAM</span>
                           </div>
-                          <div className="wireframe-pip-badge">[*] CAM</div>
+                          <div className="wireframe-pip-badge">CAM</div>
                         </div>
                       )}
                       {streamerPreset === 'split_top_cam' && (

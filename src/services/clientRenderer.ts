@@ -1,5 +1,7 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
+import type { StreamerPreset } from '../types';
+import { buildNewLayoutFilter, effectiveAspectRatio, isFacecamPreset, isNewLayout } from '../utils/layoutPresets';
 
 let ffmpegInstance: FFmpeg | null = null;
 let isLoaded = false;
@@ -14,7 +16,7 @@ export interface ClientRenderOptions {
   titleText?: string;
   titlePosition?: 'top' | 'center' | 'bottom';
   subtitles?: Array<{ start: number; end: number; text: string }>;
-  streamerPreset?: 'none' | 'split_top_cam' | 'pip_corner';
+  streamerPreset?: StreamerPreset;
   facecamPosition?: string;
   faceBox?: { found?: boolean; cx: number; cy: number; w?: number; h?: number };
   cropXPercent?: number;
@@ -83,7 +85,7 @@ export async function renderClipClientSide(options: ClientRenderOptions): Promis
     videoSourceUrl,
     startTime = 0,
     endTime,
-    aspectRatio = '9:16',
+    aspectRatio: aspectRatioOpt = '9:16',
     backgroundStyle = 'blur',
     streamerPreset = 'none',
     facecamPosition = 'auto',
@@ -91,6 +93,9 @@ export async function renderClipClientSide(options: ClientRenderOptions): Promis
     cropXPercent,
     onProgress
   } = options;
+
+  // New layouts always render on the 9:16 canvas
+  const aspectRatio = effectiveAspectRatio(aspectRatioOpt, streamerPreset) as ClientRenderOptions['aspectRatio'];
 
   if (onProgress) onProgress(5, 'Loading Client-Side Engine (WASM)...');
   const ffmpeg = await getFFmpeg((ratio) => {
@@ -102,7 +107,7 @@ export async function renderClipClientSide(options: ClientRenderOptions): Promis
   await ffmpeg.writeFile('input.mp4', inputData);
 
   // Determine face coordinates for streamer facecam & smart crop
-  const isStreamer = streamerPreset === 'split_top_cam' || streamerPreset === 'pip_corner';
+  const isStreamer = isFacecamPreset(streamerPreset);
   let defaultCx = isStreamer ? 0.85 : 0.50;
   let defaultCy = isStreamer ? 0.78 : 0.35;
   const pos = (facecamPosition || 'auto').toLowerCase().trim();
@@ -142,7 +147,9 @@ export async function renderClipClientSide(options: ClientRenderOptions): Promis
 
   const isBlurred = (backgroundStyle === 'blur' || backgroundStyle === 'blurred');
 
-  if (streamerPreset === 'split_top_cam') {
+  if (isNewLayout(streamerPreset)) {
+    filterStr = buildNewLayoutFilter(streamerPreset, { blurred: isBlurred, faceCx: face_cx, faceCy: face_cy }) || '';
+  } else if (streamerPreset === 'split_top_cam') {
     if (aspectRatio === '16:9') {
       filterStr = `[0:v]split=2[cam_raw][game_raw];` +
         `[cam_raw]crop=min(iw\\,ih*0.38*16/9):min(ih\\,ih*0.38):max(0\\,min(iw-ow\\,iw*${face_cx.toFixed(3)}-ow/2)):max(0\\,min(ih-oh\\,ih*${face_cy.toFixed(3)}-oh/2)),scale=1080:608[cam_box];` +

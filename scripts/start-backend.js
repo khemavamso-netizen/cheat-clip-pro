@@ -287,6 +287,9 @@ async function start() {
     '--port',
     backendPort,
     '--reload',
+    // a long-lived request (SSE progress, render) must not block a reload forever
+    '--timeout-graceful-shutdown',
+    '5',
     '--reload-dir',
     path.join(rootDir, 'backend')
   ];

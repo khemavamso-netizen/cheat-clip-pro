@@ -1,0 +1,131 @@
+/* ==========================================================================
+   Bright / white theme. Loaded after calm.css; only tokens and the few
+   rules whose colours were written for a dark UI are overridden here.
+   Video areas (player, captions/title preview) keep their own dark styling.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --bg-main: #f5f6f8;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-hover: #f0f2f6;
+  --bg-input: #f7f8fa;
+  --border-color: #e3e6ec;
+  --border-muted: #eceef3;
+  --border-active: #cfd4de;
+
+  --primary: #5458e8;
+  --primary-rgb: 84, 88, 232;
+  --primary-hover: #4347d6;
+  --secondary: #5458e8;
+
+  --text-primary: #15171c;
+  --text-secondary: #4a5161;
+  --text-muted: #7b8293;
+  --text-disabled: #a3a9b6;
+
+  /* status colours readable on white */
+  --neon-cyan: #0369a1;
+  --neon-green: #047857;
+  --neon-orange: #c2410c;
+  --neon-yellow: #a16207;
+  --neon-red: #dc2626;
+  --accent: #047857;
+  --accent-red: #dc2626;
+  --status-error: #dc2626;
+  --status-info: #0369a1;
+  --status-success: #047857;
+  --status-warning: #b45309;
+
+  color: var(--text-primary);
+  background-color: var(--bg-main);
+}
+
+body { background: var(--bg-main) !important; color: var(--text-primary); }
+
+/* Soft elevation instead of dark borders */
+.glass-panel, .link-queue, .auto-finish-bar, .ai-provider-card, .studio-card-group {
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05) !important;
+}
+.app-header-wrapper { background: #ffffff !important; border-bottom-color: var(--border-color) !important; }
+.workflow-tab-bar { background: #ffffff !important; }
+.workflow-tab-btn.active { background: var(--bg-surface-hover) !important; }
+
+/* Primary buttons: white text on the indigo fill */
+.glowing-btn, .auto-finish-btn { color: #ffffff !important; }
+.glowing-btn:disabled { color: var(--text-muted) !important; }
+.ai-btn { color: var(--primary) !important; background: rgba(var(--primary-rgb), 0.08) !important; border-color: rgba(var(--primary-rgb), 0.35) !important; }
+
+/* Active pills that used white text on a translucent fill */
+.duration-btn.active, .streamer-btn.active, .export-mode-btn.active,
+.aspect-card-btn.active, .ai-seg button.is-active, .auto-finish-count button.is-active,
+.source-tab-btn.active, .timestamp-scope-btn.active .timestamp-scope-count {
+  color: var(--primary) !important;
+}
+.preview-clip-select option, .preview-title, .filename-preview-display, .studio-tab-preview-name, .hw-trigger-btn {
+  color: var(--text-primary) !important;
+}
+
+/* Status chips / badges readable on white */
+.ai-chip.is-ok, .ai-status-row.is-ok, .ai-test-result.is-ok, .ai-cli-state.is-ok, .ai-badge { color: #047857 !important; }
+.ai-status-row.is-error, .ai-test-result.is-error, .lq-msg { color: #b91c1c !important; }
+.ai-hint { color: var(--text-secondary) !important; background: #f0f7ff !important; border-color: #cfe3fb !important; }
+.ai-hint code { background: #e8edf5 !important; color: #1f2937 !important; }
+.ai-hint.is-warn { background: #fff8eb !important; border-color: #f5d9a8 !important; color: #92400e !important; }
+.link-queue-note { color: #b45309 !important; }
+.clip-label-chip { color: var(--primary) !important; }
+.score-badge.score-high { background: #ecfdf3 !important; color: #047857 !important; border-color: #a7f3d0 !important; }
+.score-badge.score-medium { background: #eff8ff !important; color: #0369a1 !important; border-color: #bae0fd !important; }
+.score-badge.score-low { background: #fef2f2 !important; color: #b91c1c !important; border-color: #fecaca !important; }
+.header-subtitle { color: var(--text-muted) !important; }
+
+/* Inputs */
+input, textarea, select { color: var(--text-primary); }
+input::placeholder, textarea::placeholder { color: #9aa1ae; }
+
+/* Scrollbar */
+::-webkit-scrollbar-track { background: var(--bg-main) !important; border-left: none !important; }
+::-webkit-scrollbar-thumb { background: #cdd2db !important; }
+
+/* Video stages stay dark so footage reads correctly */
+.wireframe-phone, .wireframe-canvas, .wireframe-content-box, .player-wrapper, .video-player-container,
+.studio-live-preview, .trimmer-video-wrap {
+  background-color: #0b0c10;
+}
+
+/* Solid-fill active pills need white text; translucent ones use the accent colour */
+.pill-btn.active, .toggle-pill-group .pill-btn.active { color: #ffffff !important; }
+.streamer-btn.active { background: rgba(var(--primary-rgb), 0.12) !important; border-color: rgba(var(--primary-rgb), 0.5) !important; }
+
+/* Studio group titles in the regular UI font */
+.group-title, .group-header .group-title, .studio-card-group .group-title {
+  font-family: var(--font-sans) !important; letter-spacing: normal !important; text-transform: none !important;
+}
+.group-badge { font-family: var(--font-sans) !important; }
+
+/* Result cards: these were written for the dark UI (near-black hover / active fills, white text) */
+.clip-card:hover { background: #fafbff !important; }
+.clip-card.active { background: #f5f6ff !important; }
+.quote-item { color: var(--text-secondary) !important; }
+.suggestion-value { color: var(--text-primary) !important; }
+.clip-suggestions { background: var(--bg-main) !important; border-color: var(--border-muted) !important; }
+
+/* Studio render bar: light, and always reachable at the bottom of the screen */
+.studio-bottom-action-bar {
+  position: sticky !important; bottom: 12px; z-index: 45;
+  background: #ffffff !important; border: 1px solid var(--border-color) !important;
+  box-shadow: 0 10px 30px rgba(16, 24, 40, 0.14) !important; color: var(--text-primary) !important;
+}
+.studio-bottom-action-bar * { text-shadow: none !important; }
+.studio-bottom-action-bar .action-bar-meta, .studio-bottom-action-bar .action-bar-meta * { color: var(--text-secondary); }
+.studio-bottom-action-bar .action-bar-meta strong, .studio-bottom-action-bar .action-bar-meta b,
+.studio-bottom-action-bar .action-bar-meta [class*="title"] { color: var(--text-primary) !important; }
+
+/* Studio sections: most-used groups first */
+.studio-controls-pane > .studio-section-nav { order: -1; }
+.studio-controls-pane .group-subtitles { order: 1; }
+.studio-controls-pane .group-title-banner { order: 2; }
+.studio-controls-pane .group-hook-intro { order: 3; }
+.studio-controls-pane .group-subfix { order: 4; }

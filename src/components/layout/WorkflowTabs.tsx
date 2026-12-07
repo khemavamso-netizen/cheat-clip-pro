@@ -1,6 +1,8 @@
 import React from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, FileVideo, Film, Lock, RefreshCw, Scissors, Unlock } from 'lucide-react';
 import type { AnalyzeResponse } from '../../types';
+import ProjectFolder from '../ProjectFolder';
+import { useLanguage } from '../../locales';
 
 interface WorkflowTabsProps {
   workflowTab: 'source' | 'clips' | 'clipper';
@@ -15,6 +17,8 @@ interface WorkflowTabsProps {
   onNavigateToClipper: () => void;
   onDeselectActiveVideo: () => void;
   onResetAdminStatus: () => void;
+  /** Changes when a render batch finishes, so the project folder refreshes. */
+  renderRefreshKey?: unknown;
 }
 
 export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
@@ -30,7 +34,9 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
   onNavigateToClipper,
   onDeselectActiveVideo,
   onResetAdminStatus,
+  renderRefreshKey,
 }) => {
+  const { t } = useLanguage();
   return (
     <>
       {/* Tester / Dev Mode Active Banner in Deployment */}
@@ -44,12 +50,12 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
             padding: '0.45rem 0.85rem',
             background: 'rgba(16, 185, 129, 0.12)',
             border: '1.5px solid #10b981',
-            borderRadius: 0,
+            borderRadius: 'var(--radius)',
             color: '#34d399',
             fontSize: '0.74rem',
             fontWeight: 700,
             marginBottom: '0.9rem',
-            boxShadow: '0 0 12px rgba(16, 185, 129, 0.25)',
+            boxShadow: 'none',
             gap: '0.6rem',
           }}
         >
@@ -72,7 +78,7 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
               display: 'inline-flex',
               alignItems: 'center',
               gap: '0.35rem',
-              boxShadow: '0 0 8px rgba(239, 68, 68, 0.35)',
+              boxShadow: 'none',
             }}
             title="Kembali ke mode user biasa untuk menguji tampilan pemeliharaan"
           >
@@ -94,7 +100,7 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
             {result ? <Check size={11} strokeWidth={3} /> : '01'}
           </span>
           <FileVideo size={15} className="workflow-step-icon" />
-          <span className="workflow-step-title">SOURCE</span>
+          <span className="workflow-step-title">Source</span>
         </button>
 
         <div className={`workflow-process-connector ${result ? 'completed' : ''}`} aria-hidden="true">
@@ -131,11 +137,11 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
           )}
           <span className="workflow-step-title">
             {loading ? (
-              'ANALYZING...'
+              'Analyzing…'
             ) : result ? (
-              'RECOMMENDED CLIPS'
+              'Clips'
             ) : (
-              'HISTORY CLIPS'
+              'History'
             )}
           </span>
           {loading ? (
@@ -143,9 +149,9 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
               {overallProgress}%
             </span>
           ) : result?.clips ? (
-            <span className="workflow-tab-count">[{result.clips.length}]</span>
+            <span className="workflow-tab-count">{result.clips.length}</span>
           ) : historyCount > 0 ? (
-            <span className="workflow-tab-count">[{historyCount}]</span>
+            <span className="workflow-tab-count">{historyCount}</span>
           ) : null}
         </button>
 
@@ -171,14 +177,14 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
           ) : (
             <Scissors size={15} className="workflow-step-icon" />
           )}
-          <span className="workflow-step-title">AUTO CLIPPER</span>
+          <span className="workflow-step-title">Studio</span>
           {(!isLocalhost && !isDevUnlocked) ? (
             <span className="workflow-tab-count" style={{ background: 'rgba(217, 70, 239, 0.2)', color: '#d946ef', border: '1px solid rgba(217, 70, 239, 0.5)' }}>
               [OPTIMASI]
             </span>
           ) : markedClipsCount > 0 ? (
             <span className="workflow-tab-count">
-              [{markedClipsCount} READY]
+              {markedClipsCount} ready
             </span>
           ) : null}
         </button>
@@ -188,9 +194,10 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
       {result && (
         <div className="active-video-banner">
           <div className="active-video-info">
-            <span className="studio-tab-preview-title">&gt;_ ACTIVE VIDEO:</span>
+            <span className="studio-tab-preview-title">{t.project.active}</span>
             <span className="studio-tab-preview-name">{result.title}</span>
-            <span className="studio-tab-preview-count">[{result.clips?.length || 0} klip tersedia]</span>
+            <span className="studio-tab-preview-count">{t.project.clipsAvailable(result.clips?.length || 0)}</span>
+            <ProjectFolder videoId={result.video_id} labels={t.project.folder} refreshKey={renderRefreshKey} />
           </div>
           <div className="active-video-actions">
             {/* If on Tab 01 (Source): Show 02 -> and 03 -> */}
@@ -211,9 +218,8 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
                     gap: '0.4rem',
                   }}
                 >
-                  <span>[ 02 LIHAT CLIPS</span>
+                  <span>Clips</span>
                   <ArrowRight size={13} />
-                  <span>]</span>
                 </button>
                 <button
                   type="button"
@@ -230,9 +236,8 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
                     gap: '0.4rem',
                   }}
                 >
-                  <span>[ 03 AUTO CLIPPER {(!isLocalhost && !isDevUnlocked) ? '🔒' : ''}</span>
+                  <span>Studio {(!isLocalhost && !isDevUnlocked) ? '🔒' : ''}</span>
                   <ArrowRight size={13} />
-                  <span>]</span>
                 </button>
               </>
             )}
@@ -255,9 +260,8 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
                     gap: '0.4rem',
                   }}
                 >
-                  <span>[</span>
                   <ArrowLeft size={13} />
-                  <span>01 SOURCE ]</span>
+                  <span>Source</span>
                 </button>
                 <button
                   type="button"
@@ -275,9 +279,8 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
                     gap: '0.4rem',
                   }}
                 >
-                  <span>[ 03 AUTO CLIPPER {(!isLocalhost && !isDevUnlocked) ? '🔒' : ''}</span>
+                  <span>Studio {(!isLocalhost && !isDevUnlocked) ? '🔒' : ''}</span>
                   <ArrowRight size={13} />
-                  <span>]</span>
                 </button>
               </>
             )}
@@ -300,9 +303,8 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
                     gap: '0.4rem',
                   }}
                 >
-                  <span>[</span>
                   <ArrowLeft size={13} />
-                  <span>01 SOURCE ]</span>
+                  <span>Source</span>
                 </button>
                 <button
                   type="button"
@@ -319,9 +321,8 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
                     gap: '0.4rem',
                   }}
                 >
-                  <span>[</span>
                   <ArrowLeft size={13} />
-                  <span>02 LIHAT CLIPS ]</span>
+                  <span>Clips</span>
                 </button>
               </>
             )}
@@ -333,7 +334,7 @@ export const WorkflowTabs: React.FC<WorkflowTabsProps> = ({
               title="Tutup & Nonaktifkan Active Video (Deselect)"
               aria-label="Close active video"
             >
-              [ ✕ ]
+              ✕
             </button>
           </div>
         </div>

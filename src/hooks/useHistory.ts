@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import type { AnalyzeResponse, HistoryEntry, ViralClip } from '../types';
+import type { AnalyzeResponse, DurationPref, HistoryEntry, ViralClip } from '../types';
 import { formatSeconds, formatRelativeTime } from '../utils/formatUtils';
 
 interface UseHistoryOptions {
@@ -10,10 +10,10 @@ interface UseHistoryOptions {
   setGdriveUrl: (u: string) => void;
   setUploadedVideoInfo: (info: any) => void;
   setUploadedVideoFile: (file: File | null) => void;
-  setDurationPref: (d: '15s' | '30s' | '60s' | 'auto') => void;
+  setDurationPref: (d: DurationPref) => void;
   setClipCountMode: (m: 'auto' | 'custom') => void;
   setTargetClipCount: (c: number) => void;
-  setSubtitlesSource: (s: 'youtube' | 'manual') => void;
+  setSubtitlesSource: (s: 'youtube' | 'manual' | 'ai') => void;
   setTranscriptLanguage: (l: 'id' | 'en') => void;
   setRangeType: (r: 'entire' | 'custom') => void;
   setCustomRangeStart: (s: string) => void;
@@ -66,7 +66,8 @@ export function useHistory({
   setToastMessage,
 }: UseHistoryOptions) {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [showHistory, setShowHistory] = useState(true);
+  // Projects list starts folded: the active project and its clips come first
+  const [showHistory, setShowHistory] = useState(false);
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -93,7 +94,7 @@ export function useHistory({
           const clip_titles = (data.clips || []).map((c: any) => c.title || '').filter(Boolean);
           const key_quotes = (data.clips || []).flatMap((c: any) => c.key_quotes || []).filter(Boolean);
 
-          const isGDrive = data.source_type === 'gdrive' || video_id.startsWith('gdrive_');
+          const isGDrive = (data.source_type === 'gdrive' || data.source_type === 'tiktok' || data.source_type === 'instagram') || /^(gdrive|tiktok|ig)_/.test(video_id ?? '');
           const isUpload = data.source_type === 'upload' || video_id.startsWith('upload_');
           const isTwitch = data.source_type === 'twitch' || video_id.startsWith('twitch_');
           const sourceType: 'youtube' | 'upload' | 'gdrive' | 'twitch' = isTwitch
@@ -159,7 +160,7 @@ export function useHistory({
       try {
         const data: AnalyzeResponse = JSON.parse(raw);
 
-        const isGDrive = data.source_type === 'gdrive' || entry.source_type === 'gdrive' || entry.video_id.startsWith('gdrive_');
+        const isGDrive = (data.source_type === 'gdrive' || data.source_type === 'tiktok' || data.source_type === 'instagram') || entry.source_type === 'gdrive' || /^(gdrive|tiktok|ig)_/.test(entry.video_id ?? '');
         const isUpload = data.source_type === 'upload' || entry.source_type === 'upload' || entry.video_id.startsWith('upload_');
         const isTwitch = data.source_type === 'twitch' || entry.source_type === 'twitch' || entry.video_id.startsWith('twitch_');
 
@@ -207,7 +208,7 @@ export function useHistory({
           setUploadedVideoFile(null);
         }
 
-        setDurationPref((entry.duration_pref as '15s' | '30s' | '60s' | 'auto') || '30s');
+        setDurationPref((entry.duration_pref as DurationPref) || '30s');
 
         if (entry.range_suffix?.includes('_clips_auto')) {
           setClipCountMode('auto');

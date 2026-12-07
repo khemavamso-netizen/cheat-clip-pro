@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bookmark, Check, Heart, RefreshCw, Trash2 } from 'lucide-react';
+import { Bookmark, Check, Trash2 } from 'lucide-react';
 import { LanguageSwitcher } from '../LanguageSwitcher';
 import { useLanguage } from '../../locales';
 
@@ -22,7 +22,6 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   allowAppUpdates,
   isClearingGlobalTemp,
   onOpenGlobalClearModal,
-  onOpenUpdateModal,
 }) => {
   const { t } = useLanguage();
 
@@ -55,18 +54,16 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         </div>
       )}
 
-      {/* Full-Width Cyber Header Bar (johansa.com style - Edge-to-Edge Solid Dark) */}
       <div className="app-header-wrapper">
         <div className="app-header-inner">
           <header className="app-header">
             <div className="header-logo">
               <div>
                 <div className="logo-title-row">
-                  <span className="prompt-marker">&gt;_</span>
-                  <h1 className="logo-title">CHEAT CLIP PRO</h1>
+                                    <h1 className="logo-title">Cheat Clip Pro</h1>
                   <span className="status-dot" title="Online" />
                 </div>
-                <p className="header-subtitle">&gt; {t.header.subtitle}</p>
+                <p className="header-subtitle">{t.header.subtitle}</p>
               </div>
             </div>
             <div className="header-nav">
@@ -116,30 +113,9 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 </button>
               )}
 
-              {allowAppUpdates && (
-                <button
-                  type="button"
-                  className="header-nav-btn"
-                  onClick={onOpenUpdateModal}
-                  title={t.header.updateBtnTooltip}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <RefreshCw size={13} /> {t.header.updateBtn}
-                  </span>
-                </button>
-              )}
 
               <LanguageSwitcher />
 
-              <a
-                href="https://tako.id/johansa"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="header-nav-btn support-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-              >
-                <Heart size={13} /> {t.header.supportProject}
-              </a>
             </div>
           </header>
         </div>

@@ -39,7 +39,7 @@ export const GlobalClearModal: React.FC<GlobalClearModalProps> = ({
             gap: '0.5rem',
             margin: '0 0 1.5rem 0',
             padding: '0.85rem 1rem',
-            borderRadius: 0,
+            borderRadius: 'var(--radius)',
             background: 'rgba(255, 255, 255, 0.04)',
             border: '1px solid rgba(255, 255, 255, 0.08)',
             textAlign: 'left',

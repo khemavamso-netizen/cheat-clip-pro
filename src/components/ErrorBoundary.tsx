@@ -43,7 +43,7 @@ export class ErrorBoundary extends Component<Props, State> {
             alignItems: 'center',
             justifyContent: 'center',
             padding: '2.5rem 1.5rem',
-            color: '#f4f4f5',
+            color: 'var(--text-primary)',
             fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
             textAlign: 'center',
             boxSizing: 'border-box',
@@ -51,12 +51,12 @@ export class ErrorBoundary extends Component<Props, State> {
         >
           <div
             style={{
-              background: '#09080e',
+              background: 'var(--bg-input)',
               border: '1.5px solid #ff1e27',
               padding: '2.5rem 2rem',
               maxWidth: '680px',
               width: '100%',
-              boxShadow: '0 0 30px rgba(255, 30, 39, 0.28)',
+              boxShadow: 'none',
               position: 'relative',
             }}
           >
@@ -121,9 +121,9 @@ export class ErrorBoundary extends Component<Props, State> {
                 type="button"
                 onClick={this.handleReset}
                 style={{
-                  background: 'rgba(255, 0, 255, 0.15)',
-                  border: '1px solid #ff00ff',
-                  color: '#ff00ff',
+                  background: 'rgba(var(--primary-rgb), 0.15)',
+                  border: '1px solid var(--primary)',
+                  color: 'var(--primary)',
                   padding: '0.65rem 1.4rem',
                   cursor: 'pointer',
                   fontWeight: 700,
@@ -132,7 +132,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   alignItems: 'center',
                   gap: '0.5rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: '0 0 10px rgba(255, 0, 255, 0.3)',
+                  boxShadow: 'none',
                 }}
               >
                 <RefreshCw size={14} /> Pulihkan Tampilan
@@ -153,7 +153,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   alignItems: 'center',
                   gap: '0.5rem',
                   transition: 'all 0.2s ease',
-                  boxShadow: '0 0 12px rgba(255, 30, 39, 0.45)',
+                  boxShadow: 'none',
                 }}
               >
                 <RotateCw size={14} /> Muat Ulang Halaman

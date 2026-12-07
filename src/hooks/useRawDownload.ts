@@ -1,3 +1,4 @@
+import { sourceUrlFor } from '../utils/sourceUrl';
 import { useState, useCallback } from 'react';
 import type { AnalyzeResponse, ViralClip } from '../types';
 import { getStoredCookies, hasStoredCookies } from '../utils/cookieUtils';
@@ -82,11 +83,7 @@ export function useRawDownload({
       }
     }
 
-    const targetUrl = (result.video_url && !result.video_url.startsWith('blob:'))
-      ? result.video_url
-      : (result.video_id?.startsWith('gdrive_') || result.video_id?.startsWith('upload_'))
-        ? `/api/video/${result.video_id}`
-        : (url.trim() ? url.trim() : `https://www.youtube.com/watch?v=${result.video_id}`);
+    const targetUrl = sourceUrlFor(result);
     setIsDownloadingRaw(true);
     setRawDownloadProgress({
       jobId: '',
@@ -228,7 +225,7 @@ export function useRawDownload({
           ...prev,
           [clipKey]: { status: 'ready' }
         }));
-        setToastMessage(`[OK] ${clip.title} (raw)`);
+        setToastMessage(`${clip.title} (raw)`);
         setTimeout(() => {
           setClipDownloadStates(prev => ({
             ...prev,
@@ -269,11 +266,7 @@ export function useRawDownload({
     }));
     setToastMessage(`${t.results.downloadingRawClip} "${clip.title}"`);
 
-    const targetUrl = (result.video_url && !result.video_url.startsWith('blob:'))
-      ? result.video_url
-      : (result.video_id?.startsWith('gdrive_') || result.video_id?.startsWith('upload_'))
-        ? `/api/video/${result.video_id}`
-        : (url.trim() ? url.trim() : `https://www.youtube.com/watch?v=${result.video_id}`);
+    const targetUrl = sourceUrlFor(result);
 
     try {
       const userCookies = getStoredCookies();

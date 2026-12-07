@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import json
 import logging
 import os
@@ -7,7 +8,7 @@ import time
 from typing import List, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Header
+from fastapi import APIRouter, HTTPException, Header, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from google import genai
 from google.genai import types
@@ -24,6 +25,7 @@ from backend.config import (
 from backend.schemas.analyze import (
     AnalyzeRequest,
     AnalyzeResponse,
+    CliToolTestRequest,
     CustomModelTestRequest,
     HeatmapPoint,
     TranscriptLine,
@@ -32,13 +34,8 @@ from backend.schemas.analyze import (
 )
 from backend.services.ai_service import (
     KNOWN_FLASH_MODELS,
-    compute_clip_targets,
-    find_uncovered_intervals,
     get_flash_models_for_key,
     list_available_gemini_models,
-    merge_and_deduplicate_clips,
-    split_transcript_into_windows,
-    synthesize_fallback_clips,
 )
 from backend.services.openrouter_service import (
     fetch_openrouter_available_models,
@@ -51,6 +48,24 @@ from backend.services.openai_compatible_service import (
     test_custom_model,
 )
 from backend.security import mask_sensitive_text
+from backend.services import gemini_quota
+from backend.services.clip_passes import apply_polish, apply_rank, build_polish_prompt, build_rank_prompt
+from backend.services.llm_json import call_llm_json
+from backend.services.social_service import PLATFORM_LABEL, detect_social_platform, download_social_video
+from backend.services.llm_providers_service import (
+    CLI_TOOLS,
+    NINEROUTER_DEFAULT_BASE_URL,
+    analyze_with_cli,
+    detect_cli_tools,
+    detect_ninerouter_key,
+    ninerouter_status,
+    test_cli_tool,
+)
+from backend.services.clip_boundaries import (
+    apply_boundary_guards,
+    order_by_quality,
+    parse_compacted_lines,
+)
 from backend.services.gdrive_service import (
     download_google_drive_video,
     is_google_drive_url,
@@ -83,6 +98,75 @@ from backend.utils.text import (
 )
 
 
+# Controlled vocabularies for the two clip labels (kept in English on purpose: they are enum codes, not display text)
+HOOK_TYPES = ("outcome_first", "expert_explainer", "contrarian", "specific_number", "imperative", "other")
+CLIP_FORMATS = ("hot_take", "reaction_moment", "micro_lesson", "story_moment", "highlight", "montage")
+
+
+from backend.services.campaign import apply_campaign_to_texts, build_campaign_prompt_block
+
+
+def normalize_clip_label(value, allowed) -> str:
+    """Maps a model-provided label onto the controlled vocabulary; unknown / missing values become ''."""
+    if value is None:
+        return ""
+    key = re.sub(r"[\s\-]+", "_", str(value).strip().lower())
+    return key if key in allowed else ""
+
+
+def normalize_clip_segments(raw, start: float, end: float) -> list:
+    """Validates montage ("gap clip") segments: >= 2 non-overlapping ranges inside [start, end], each >= 2s."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for item in raw:
+        try:
+            s_t, e_t = float(item.get("start")), float(item.get("end"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        s_t, e_t = max(s_t, start), min(e_t, end)
+        if e_t - s_t >= 2.0:
+            out.append({"start": round(s_t, 2), "end": round(e_t, 2)})
+    out.sort(key=lambda x: x["start"])
+    clean = []
+    for seg in out:
+        if clean and seg["start"] < clean[-1]["end"]:
+            continue
+        clean.append(seg)
+    return clean if len(clean) >= 2 else []
+
+
+def _as_bool(value, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("false", "no", "0"):
+            return False
+        if low in ("true", "yes", "1"):
+            return True
+    return default
+
+
+def _as_line_number(value) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return -1
+
+
+def _clip_quality_fields(get) -> dict:
+    """Line numbers and quality judgements the AI returns with each clip."""
+    return {
+        "start_line": _as_line_number(get("start_line", -1)),
+        "end_line": _as_line_number(get("end_line", -1)),
+        "standalone": _as_bool(get("standalone", True)),
+        "story_complete": _as_bool(get("story_complete", True)),
+        "hook_opening": str(get("hook_opening", "") or ""),
+        "payoff_closing": str(get("payoff_closing", "") or ""),
+    }
+
+
 def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
     raw_clips = data.get("clips") or []
     formatted_clips = []
@@ -101,6 +185,10 @@ def _format_parsed_dict(data: dict, channel: str, lang_code: str) -> dict:
             "title_suggestion": title_sug,
             "caption_suggestion": str(c.get('caption_suggestion', '') or ''),
             "hashtag_suggestion": str(c.get('hashtag_suggestion', '') or ''),
+            "hook_type": normalize_clip_label(c.get('hook_type'), HOOK_TYPES),
+            "clip_format": normalize_clip_label(c.get('clip_format'), CLIP_FORMATS),
+            "segments": c.get('segments') if isinstance(c.get('segments'), list) else [],
+            **_clip_quality_fields(c.get),
         })
     return {
         "summary": str(data.get("summary", "") or ""),
@@ -173,9 +261,19 @@ def parse_lenient_json_analysis(raw_text: str, channel: str = "", lang_code: str
                 sug_m = re.search(r'"title_suggestion"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', block)
                 cap_m = re.search(r'"caption_suggestion"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', block)
                 tag_m = re.search(r'"hashtag_suggestion"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', block)
+                hook_type_m = re.search(r'"hook_type"\s*:\s*"([^"]*)"', block)
+                clip_fmt_m = re.search(r'"clip_format"\s*:\s*"([^"]*)"', block)
                 quotes_m = re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', block)
+                sline_m = re.search(r'"start_line"\s*:\s*(\d+)', block)
+                eline_m = re.search(r'"end_line"\s*:\s*(\d+)', block)
+                standalone_m = re.search(r'"standalone"\s*:\s*(true|false)', block)
+                complete_m = re.search(r'"story_complete"\s*:\s*(true|false)', block)
 
                 clip_obj = {
+                    "start_line": int(sline_m.group(1)) if sline_m else -1,
+                    "end_line": int(eline_m.group(1)) if eline_m else -1,
+                    "standalone": standalone_m.group(1) != "false" if standalone_m else True,
+                    "story_complete": complete_m.group(1) != "false" if complete_m else True,
                     "title": title_m.group(1) if title_m else "",
                     "start_time": float(start_m.group(1)) if start_m else 0.0,
                     "end_time": float(end_m.group(1)) if end_m else 0.0,
@@ -185,6 +283,9 @@ def parse_lenient_json_analysis(raw_text: str, channel: str = "", lang_code: str
                     "title_suggestion": sug_m.group(1) if sug_m else "",
                     "caption_suggestion": cap_m.group(1) if cap_m else "",
                     "hashtag_suggestion": tag_m.group(1) if tag_m else "",
+                    "hook_type": hook_type_m.group(1) if hook_type_m else "",
+                    "clip_format": clip_fmt_m.group(1) if clip_fmt_m else "",
+                    "segments": [],
                 }
 
             if clip_obj.get("start_time", 0.0) or clip_obj.get("end_time", 0.0) or clip_obj.get("title"):
@@ -277,6 +378,32 @@ def compact_transcript_for_ai(
 
 
 router = APIRouter(tags=["Analyze"])
+
+
+_TRANSCRIPT_CACHE_DIR = Path(TEMP_DIR) / "transcripts"
+
+
+def _transcribe_youtube_cached(video_id, audio_path, progress, lang, cancel_event=None):
+    """Whisper transcript of a YouTube video, cached per video + language (re-analyses reuse it)."""
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(video_id))
+    cache = _TRANSCRIPT_CACHE_DIR / f"{safe}_{lang or 'auto'}_whisper.json"
+    try:
+        if cache.exists():
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                if progress:
+                    progress("Transcript Cache", f"Using cached AI transcript ({len(data)} lines)", 95)
+                return data
+    except Exception:
+        pass
+    lines = transcribe_local_video_file(audio_path, progress, lang, cancel_event)
+    try:
+        if lines:
+            _TRANSCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(lines, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        logger.warning(f"Could not cache AI transcript: {exc}")
+    return lines
 
 
 @router.get("/api/health")
@@ -390,9 +517,13 @@ async def test_custom_model_endpoint(request: CustomModelTestRequest):
             content={"status": "error", "message": "Model name is required."},
         )
 
+    api_key = (request.api_key or "").strip()
+    if not api_key and base_url.rstrip("/") == NINEROUTER_DEFAULT_BASE_URL.rstrip("/"):
+        api_key = detect_ninerouter_key(base_url)
+
     started_at = time.perf_counter()
     try:
-        await test_custom_model(request.api_key or "", base_url, model_name)
+        await test_custom_model(api_key, base_url, model_name)
     except ValueError as exc:
         return JSONResponse(
             status_code=400,
@@ -414,12 +545,75 @@ async def test_custom_model_endpoint(request: CustomModelTestRequest):
     return {"status": "ok", "message": "Model active", "latency_ms": latency_ms}
 
 
+def _is_loopback_client(http_request: Optional[Request]) -> bool:
+    if os.environ.get("CHEATCLIP_ALLOW_REMOTE_CLI", "").strip() == "1":
+        return True
+    host = (http_request.client.host if http_request and http_request.client else "") or ""
+    return host in ("127.0.0.1", "::1", "localhost") or host.startswith("::ffff:127.")
+
+
+@router.get("/api/providers/ninerouter")
+async def ninerouter_status_endpoint(
+    http_request: Request,
+    base_url: str = "",
+    x_custom_api_key: Optional[str] = Header(None, alias="X-Custom-API-Key"),
+):
+    """Reports whether 9router is reachable, its models grouped by OAuth provider,
+    and whether a local API key was auto-detected (the key itself is never returned)."""
+    status = await ninerouter_status(base_url, (x_custom_api_key or "").strip())
+    if not _is_loopback_client(http_request):
+        status["connections"] = []
+    return status
+
+
+@router.get("/api/providers/cli")
+def cli_tools_endpoint(http_request: Request):
+    """Lists the agent CLIs (claude / codex / gemini) installed on this machine."""
+    return {
+        "allowed": _is_loopback_client(http_request),
+        "tools": detect_cli_tools(),
+    }
+
+
+@router.post("/api/providers/cli/test")
+async def cli_tool_test_endpoint(body: CliToolTestRequest, http_request: Request):
+    if not _is_loopback_client(http_request):
+        return JSONResponse(status_code=403, content={
+            "status": "error",
+            "message": "CLI mode only works from this computer (localhost). Set CHEATCLIP_ALLOW_REMOTE_CLI=1 to allow LAN access.",
+        })
+    tool = (body.tool or "").strip().lower()
+    if tool not in CLI_TOOLS:
+        return JSONResponse(status_code=400, content={"status": "error", "message": f"Unknown CLI tool '{tool}'."})
+    try:
+        return await test_cli_tool(tool, body.model or "")
+    except (ValueError, RuntimeError) as exc:
+        return {"status": "error", "message": "CLI test failed", "detail": mask_sensitive_text(str(exc))}
+
+
 @router.post("/api/analyze")
-async def analyze_video(request: AnalyzeRequest):
+async def analyze_video(request: AnalyzeRequest, http_request: Request):
     """Stream real-time progress via Server-Sent Events, then deliver the final result."""
 
     async def stream():
         api_provider = (request.api_provider or "gemini").lower().strip()
+        cli_tool = (request.cli_tool or "claude").lower().strip()
+        cli_model = (request.cli_model or "").strip()
+        # 9router is an OpenAI-compatible gateway; reuse that pipeline with local defaults.
+        if api_provider == "ninerouter":
+            nr_base = (request.custom_base_url or NINEROUTER_DEFAULT_BASE_URL).strip()
+            request.custom_base_url = nr_base
+            if not (request.custom_api_key or "").strip():
+                request.custom_api_key = detect_ninerouter_key(nr_base)
+            if not (request.custom_model or "").strip():
+                yield _sse({"error": "Pilih model 9router terlebih dahulu (mis. cc/claude-sonnet-5-5 atau ag/...).", "status": 400})
+                return
+            provider_label = "9router"
+            api_provider = "openai_compatible"
+        elif api_provider == "cli":
+            provider_label = f"{CLI_TOOLS.get(cli_tool, {}).get('label', cli_tool)} CLI"
+        else:
+            provider_label = "OpenAI-compatible"
         gemini_key = (request.api_key or os.environ.get("GEMINI_API_KEY") or '').strip()
         openrouter_key = (request.openrouter_key or request.api_key or os.environ.get("OPENROUTER_API_KEY") or '').strip()
         custom_base_url = (request.custom_base_url or os.environ.get("CUSTOM_OPENAI_BASE_URL") or "http://localhost:5000/v1").strip()
@@ -430,6 +624,13 @@ async def analyze_video(request: AnalyzeRequest):
         if api_provider == "openrouter":
             if not openrouter_key:
                 yield _sse({"error": "OpenRouter API Key is required. Please enter it in AI Engine Settings.", "status": 400})
+                return
+        elif api_provider == "cli":
+            if cli_tool not in CLI_TOOLS:
+                yield _sse({"error": f"Unknown CLI tool '{cli_tool}'. Use claude, codex or gemini.", "status": 400})
+                return
+            if not _is_loopback_client(http_request):
+                yield _sse({"error": "CLI mode only works when the app is opened from this computer (localhost).", "status": 403})
                 return
         elif api_provider == "openai_compatible":
             parsed_base = urlparse(custom_base_url)
@@ -448,9 +649,52 @@ async def analyze_video(request: AnalyzeRequest):
         req_clean = request.url.strip()
         is_uploaded = False
         is_gdrive = is_google_drive_url(req_clean)
+        social_platform = detect_social_platform(req_clean)
+        social_meta: Optional[dict] = None
         uploaded_file_path: Optional[Path] = None
 
-        if is_gdrive:
+        if social_platform:
+            # TikTok / Instagram: download the whole (short) video once, then reuse the upload pipeline
+            label = PLATFORM_LABEL[social_platform]
+            yield _sse({
+                "step": 1,
+                "step_progress": 10,
+                "overall_progress": 5,
+                "stage": f"Connecting to {label}",
+                "detail": f"Reading {label} video details...",
+                "message": f"Connecting to {label}..."
+            })
+            loop = asyncio.get_running_loop()
+            social_queue: asyncio.Queue = asyncio.Queue()
+
+            def social_progress(stage: str, detail: str, step_pct: int = 30):
+                loop.call_soon_threadsafe(social_queue.put_nowait, {
+                    "step": 1,
+                    "step_progress": step_pct,
+                    "overall_progress": min(22, 5 + int(step_pct * 0.17)),
+                    "stage": stage,
+                    "detail": detail,
+                    "message": detail
+                })
+
+            try:
+                task = asyncio.create_task(
+                    asyncio.to_thread(download_social_video, req_clean, social_progress, request.cookies)
+                )
+                while not task.done():
+                    try:
+                        evt = await asyncio.wait_for(social_queue.get(), timeout=0.2)
+                        yield _sse(evt)
+                    except asyncio.TimeoutError:
+                        pass
+                while not social_queue.empty():
+                    yield _sse(social_queue.get_nowait())
+                uploaded_file_path, social_meta = await task
+                is_uploaded = True
+            except Exception as e:
+                yield _sse({"error": str(e), "status": 400})
+                return
+        elif is_gdrive:
             yield _sse({
                 "step": 1,
                 "step_progress": 10,
@@ -518,9 +762,9 @@ async def analyze_video(request: AnalyzeRequest):
                     return
 
             video_id = uploaded_file_path.stem
-            canonical_url = req_clean if is_gdrive else f"/api/video/{uploaded_file_path.name}"
+            canonical_url = req_clean if (is_gdrive or social_platform) else f"/api/video/{uploaded_file_path.name}"
             video_url = f"/api/video/{uploaded_file_path.name}"
-            source_type = "gdrive" if is_gdrive else "upload"
+            source_type = social_platform or ("gdrive" if is_gdrive else "upload")
 
             yield _sse({
                 "step": 1,
@@ -535,6 +779,9 @@ async def analyze_video(request: AnalyzeRequest):
                 metadata = await asyncio.to_thread(get_video_file_metadata, uploaded_file_path)
                 title = metadata.get("title") or (uploaded_file_path.stem.replace("gdrive_", "GDrive: ") if is_gdrive else uploaded_file_path.stem)
                 channel = "Google Drive" if is_gdrive else "Local Upload"
+                if social_meta:
+                    title = social_meta.get("title") or title
+                    channel = social_meta.get("uploader") or PLATFORM_LABEL[social_platform]
                 duration = metadata.get("duration", 0.0)
                 is_live = False
                 live_status = "not_live"
@@ -645,9 +892,10 @@ async def analyze_video(request: AnalyzeRequest):
                     "message": "Transcribing video dialogue with Whisper AI..."
                 })
 
+                whisper_cancel = threading.Event()
                 try:
                     task = asyncio.create_task(
-                        asyncio.to_thread(transcribe_local_video_file, uploaded_file_path, whisper_progress, expected_video_lang)
+                        asyncio.to_thread(transcribe_local_video_file, uploaded_file_path, whisper_progress, expected_video_lang, whisper_cancel)
                     )
                     try:
                         while not task.done():
@@ -663,6 +911,7 @@ async def analyze_video(request: AnalyzeRequest):
                         transcript_lines = await task
                     finally:
                         if task and not task.done():
+                            whisper_cancel.set()
                             task.cancel()
                         elif task and not task.cancelled():
                             try:
@@ -878,16 +1127,21 @@ async def analyze_video(request: AnalyzeRequest):
                 elif req_lang == "en":
                     expected_video_lang = "en"
 
+                twitch_cancel = threading.Event()
                 try:
                     w_task = asyncio.create_task(
-                        asyncio.to_thread(transcribe_local_video_file, audio_path, whisper_trans_progress, expected_video_lang)
+                        asyncio.to_thread(transcribe_local_video_file, audio_path, whisper_trans_progress, expected_video_lang, twitch_cancel)
                     )
-                    while not w_task.done():
-                        try:
-                            evt = await asyncio.wait_for(whisper_trans_queue.get(), timeout=0.2)
-                            yield _sse(evt)
-                        except asyncio.TimeoutError:
-                            pass
+                    try:
+                        while not w_task.done():
+                            try:
+                                evt = await asyncio.wait_for(whisper_trans_queue.get(), timeout=0.2)
+                                yield _sse(evt)
+                            except asyncio.TimeoutError:
+                                pass
+                    finally:
+                        if not w_task.done():
+                            twitch_cancel.set()
                     while not whisper_trans_queue.empty():
                         yield _sse(whisper_trans_queue.get_nowait())
 
@@ -1078,6 +1332,10 @@ async def analyze_video(request: AnalyzeRequest):
                 })
 
                 try:
+                    if getattr(request, "ai_transcribe", False):
+                        # User asked for AI transcription (YouTube auto-captions are weak for Indonesian):
+                        # go straight to the Whisper path below, which caches per video + language.
+                        raise Exception("AI transcription requested")
                     task = asyncio.create_task(
                         asyncio.to_thread(fetch_transcript, video_id, request.proxy, progress_callback, request.cookies, expected_video_lang)
                     )
@@ -1148,7 +1406,9 @@ async def analyze_video(request: AnalyzeRequest):
                             "step_progress": 35,
                             "overall_progress": 56,
                             "stage": "AI Speech Fallback",
-                            "detail": "Direct YouTube subtitles restricted (Bot check / No CC). Downloading audio track & transcribing with Whisper AI...",
+                            "detail": ("AI transcription selected: downloading the audio track & transcribing with Whisper AI (more accurate, takes a few minutes)..."
+                                       if getattr(request, "ai_transcribe", False) else
+                                       "Direct YouTube subtitles restricted (Bot check / No CC). Downloading audio track & transcribing with Whisper AI..."),
                             "message": "Direct subtitles restricted — downloading audio & running Whisper AI..."
                         })
 
@@ -1202,9 +1462,10 @@ async def analyze_video(request: AnalyzeRequest):
                                     "message": detail
                                 })
 
+                            yt_cancel = threading.Event()
                             try:
                                 w_task = asyncio.create_task(
-                                    asyncio.to_thread(transcribe_local_video_file, audio_path, whisper_trans_progress, expected_video_lang)
+                                    asyncio.to_thread(_transcribe_youtube_cached, video_id, audio_path, whisper_trans_progress, expected_video_lang, yt_cancel)
                                 )
                                 try:
                                     while not w_task.done():
@@ -1219,6 +1480,7 @@ async def analyze_video(request: AnalyzeRequest):
                                     transcript_lines = await w_task
                                 finally:
                                     if w_task and not w_task.done():
+                                        yt_cancel.set()
                                         w_task.cancel()
                                     elif w_task and not w_task.cancelled():
                                         try:
@@ -1277,7 +1539,7 @@ async def analyze_video(request: AnalyzeRequest):
                                 })
                                 sorted_heatmap = sorted(heatmap, key=lambda x: x.get("value", 0.0), reverse=True)
                                 transcript_lines = []
-                                for idx, pt in enumerate(sorted_heatmap[:100]):
+                                for idx, pt in enumerate(sorted_heatmap[:30]):
                                     pt_start = float(pt.get("start_time", 0.0))
                                     pt_end = float(pt.get("end_time", pt_start + 10.0))
                                     transcript_lines.append({
@@ -1302,7 +1564,7 @@ async def analyze_video(request: AnalyzeRequest):
                             })
                             sorted_heatmap = sorted(heatmap, key=lambda x: x.get("value", 0.0), reverse=True)
                             transcript_lines = []
-                            for idx, pt in enumerate(sorted_heatmap[:100]):
+                            for idx, pt in enumerate(sorted_heatmap[:30]):
                                 pt_start = float(pt.get("start_time", 0.0))
                                 pt_end = float(pt.get("end_time", pt_start + 10.0))
                                 transcript_lines.append({
@@ -1434,8 +1696,57 @@ async def analyze_video(request: AnalyzeRequest):
             return
 
         is_long_video = duration > 3600
+        is_auto_clip_count = False
+        target_count_num = None
+        if request.target_clip_count is not None:
+            if isinstance(request.target_clip_count, str) and request.target_clip_count.lower() == 'auto':
+                is_auto_clip_count = True
+            else:
+                try:
+                    target_count_num = int(request.target_clip_count)
+                    if target_count_num <= 0:
+                        is_auto_clip_count = True
+                except (ValueError, TypeError):
+                    is_auto_clip_count = True
+        else:
+            is_auto_clip_count = True
 
-        # ── Step 4: Detect Language, Duration Targets & Transcript Compaction ───
+        if not is_auto_clip_count and target_count_num:
+            N = target_count_num
+            if N <= 5:
+                min_clips = max(1, N - 1)
+                max_clips = N + 2
+            elif N <= 10:
+                min_clips = max(1, N - 2)
+                max_clips = N + 3
+            else:
+                min_clips = max(1, N - 5)
+                max_clips = N + 5
+            clip_range = f"{min_clips}-{max_clips}"
+            clip_count_instruction = (
+                f"TARGET CLIP COUNT: Approximately {clip_range} clips. "
+                f"Identify the highest-quality, most viral segments within this range."
+            )
+        else:
+            if duration <= 300:
+                auto_clip_target = "3-5"
+            elif duration <= 900:
+                auto_clip_target = "5-10"
+            elif duration <= 1800:
+                auto_clip_target = "8-15"
+            elif duration <= 3600:
+                auto_clip_target = "10-20"
+            else:
+                auto_clip_target = "15-25"
+
+            clip_range = f"{auto_clip_target} clips (AI-selected based on viral potential)"
+            clip_count_instruction = (
+                f"DYNAMIC AUTO CLIP COUNT & TOPIC CURATION RULES:\n"
+                f"- Extract approximately {auto_clip_target} high-impact, standalone viral clips based on the most captivating moments in this video.\n"
+                f"- High-Interest Standalone Topics Required: Every single clip MUST focus on an interesting, distinct, and compelling topic, idea, debate, story, funny moment, or revelation. Do NOT produce repetitive, weak, or trivial filler clips."
+            )
+
+        # ── Step 4: Build prompt & Detect Language ─────────────────────────────
         detected_lang = detect_transcript_language(enriched_transcript, title)
         if not detected_lang.get('is_supported', True):
             yield _sse({
@@ -1458,6 +1769,44 @@ async def analyze_video(request: AnalyzeRequest):
         lang_name = detected_lang.get('name', 'English')
         logger.info(f"Detected video language: {lang_name} ({lang_code}) - confidence {detected_lang.get('confidence', 0.0)}")
 
+        # Compact fragmented subtitle lines into coherent, natural sentences
+        # This reduces token payload by 50-70% and prevents 504 DEADLINE_EXCEEDED timeouts
+        transcript_dump = compact_transcript_for_ai(
+            enriched_transcript,
+            has_heatmap=bool(heatmap),
+            max_chunk_duration=12.0,
+            max_words=35,
+            max_lines=1800 if is_long_video else 1200
+        )
+        if not transcript_dump:
+            # Fallback to standard dump if compaction returned empty
+            for line in enriched_transcript:
+                eng = f"|{line['engagement']:.2f}" if heatmap and line['engagement'] > 0 else ""
+                transcript_dump.append(f"{line['start']:.1f}|{line['end']:.1f}{eng} {line['text']}")
+            MAX_LINES = 2500 if is_long_video else 1500
+            if len(transcript_dump) > MAX_LINES:
+                transcript_dump = transcript_dump[:MAX_LINES]
+
+        # Every transcript line gets a number (#N) so the AI can pick clips by line
+        # instead of inventing timestamps; the guards below map numbers back to times.
+        prompt_lines = parse_compacted_lines(transcript_dump)
+        transcript_text = "\n".join(f"#{i} {line_str}" for i, line_str in enumerate(transcript_dump))
+
+        # Laughter / applause / outbursts / loud bursts: a hint for which moments landed with the audience
+        reactions_instruction = ""
+        try:
+            from backend.video.reactions import detect_reactions, reactions_prompt
+            reaction_source = str(uploaded_file_path) if uploaded_file_path else (canonical_url if str(canonical_url or "").startswith("http") else None)
+            reactions = await asyncio.wait_for(asyncio.to_thread(
+                detect_reactions, enriched_transcript, reaction_source,
+                # audio is read from 0 up to the last transcript line (also right for a custom time range)
+                max((float(l.get("end") or l.get("start") or 0) for l in enriched_transcript), default=0.0)), timeout=90)
+            reactions_instruction = reactions_prompt(reactions)
+            if reactions:
+                logger.info(f"Reaction moments: {len(reactions)}")
+        except Exception as e:
+            logger.info(f"Reaction detection skipped: {e}")
+
         is_auto_duration = str(request.duration).lower() == "auto"
         if is_auto_duration:
             dur_range = "Auto dynamic length (~20s to ~90s max)"
@@ -1474,7 +1823,8 @@ async def analyze_video(request: AnalyzeRequest):
             duration_presets = {
                 "15s": {"target": "14-22s", "min": 12.0, "max": 25.0},
                 "30s": {"target": "25-42s", "min": 20.0, "max": 48.0},
-                "60s": {"target": "48-75s", "min": 40.0, "max": 85.0}
+                "60s": {"target": "48-75s", "min": 40.0, "max": 85.0},
+                "90s": {"target": "65-90s", "min": 55.0, "max": 95.0}
             }
             preset_info = duration_presets.get(str(request.duration), {"target": "25-42s", "min": 20.0, "max": 48.0})
             dur_range = preset_info["target"]
@@ -1486,34 +1836,6 @@ async def analyze_video(request: AnalyzeRequest):
                 f"- Include sufficient context: Ensure every clip contains the full setup, premise, conversation/gameplay context, and conclusion so it functions as a complete, engaging standalone video.\n"
                 f"- Target duration range: {preset_info['target']}. Keep the clip length strictly around this window."
             )
-
-        target_info = compute_clip_targets(
-            duration=duration,
-            target_clip_count=request.target_clip_count,
-            min_target_duration=min_target_duration,
-            max_target_duration=max_target_duration,
-        )
-        is_auto_clip_count = target_info["is_auto"]
-        target_count_num = target_info["effective_target"]
-        min_clips = target_info["min_clips"]
-        max_clips = target_info["max_clips"]
-        clip_range = target_info["clip_range_label"]
-        feasibility_note = target_info["feasibility_note"]
-
-        # Compact fragmented subtitle lines into coherent, natural sentences without truncating the video tail
-        compact_max_chunk = 15.0 if len(enriched_transcript) > 2500 else 12.0
-        compact_max_words = 45 if len(enriched_transcript) > 2500 else 35
-        transcript_dump = compact_transcript_for_ai(
-            enriched_transcript,
-            has_heatmap=bool(heatmap),
-            max_chunk_duration=compact_max_chunk,
-            max_words=compact_max_words,
-            max_lines=10000
-        )
-        if not transcript_dump:
-            for line in enriched_transcript:
-                eng = f"|{line['engagement']:.2f}" if heatmap and line['engagement'] > 0 else ""
-                transcript_dump.append(f"{line['start']:.1f}|{line['end']:.1f}{eng} {line['text']}")
 
         heatmap_note = (
             "Columns: start|end|audience_interest(0-1). Prioritise high-interest peaks."
@@ -1529,95 +1851,110 @@ async def analyze_video(request: AnalyzeRequest):
                 f"IMPORTANT: Regardless of the language this query was typed in, your generated titles, summaries, quotes, and captions MUST REMAIN IN THE VIDEO'S SPOKEN LANGUAGE ({lang_name}). DO NOT translate the video's content to match the language of the search query.\n\n"
             )
 
+        campaign_ctx = request.campaign.model_dump() if getattr(request, "campaign", None) else None
+        if campaign_ctx:
+            c_lo, c_hi = campaign_ctx.get("min_duration"), campaign_ctx.get("max_duration")
+            if c_lo or c_hi:
+                min_target_duration = float(c_lo) if c_lo else min_target_duration
+                max_target_duration = float(c_hi) if c_hi else max_target_duration
+                dur_range = f"{int(min_target_duration)}-{int(max_target_duration)}s"
+                duration_instruction = (
+                    f"STRICT CLIP DURATION REQUIREMENTS (campaign rule, Target: {dur_range}):\n"
+                    f"- Every clip MUST be between {int(min_target_duration)} and {int(max_target_duration)} seconds. Never shorter, never longer.\n"
+                    f"- Include sufficient context so every clip works as a complete standalone video."
+                )
+        campaign_instruction = build_campaign_prompt_block(campaign_ctx, lang_name)
+
         channel_context = f"- Channel / Host / Creator: {channel}\n" if channel else ""
 
-        def _build_analysis_prompt(
-            segment_lines: List[str],
-            seg_start: float,
-            seg_end: float,
-            seg_target_count: int,
-            seg_min_count: int,
-            seg_max_count: int,
-            is_continuation: bool = False,
-            excluded_ranges: Optional[List[str]] = None,
-        ) -> str:
-            seg_text = "\n".join(segment_lines)
-            if is_auto_clip_count and not is_continuation:
-                count_block = (
-                    f"DYNAMIC AUTO CLIP COUNT & TOPIC CURATION RULES:\n"
-                    f"- Extract approximately {seg_min_count}-{seg_max_count} (target ~{seg_target_count}) high-impact, standalone viral clips from this segment.\n"
-                    f"- High-Interest Standalone Topics Required: Every single clip MUST focus on an interesting, distinct, and compelling topic, idea, debate, story, funny moment, or revelation. Do NOT produce repetitive, weak, or trivial filler clips."
-                )
-                bottom_count_rule = f"Extract {seg_min_count}-{seg_max_count} distinct non-overlapping clips distributed across the transcript."
-            else:
-                count_block = (
-                    f"MANDATORY TARGET CLIP COUNT:\n"
-                    f"- You MUST extract {seg_target_count} non-overlapping clips (minimum {seg_min_count}, maximum {seg_max_count}) from this transcript segment.\n"
-                    f"- Distribute your selections across the ENTIRE provided time range ({int(seg_start)}s to {int(seg_end)}s), NOT just the beginning.\n"
-                    f"- Do NOT stop early after 3-5 clips; continue scanning until you reach {seg_target_count} distinct clips."
-                )
-                bottom_count_rule = f"MANDATORY: Return {seg_target_count} (at least {seg_min_count}) non-overlapping clips covering the full {int(seg_start)}s-{int(seg_end)}s range."
+        prompt = (
+            f"You are an expert viral video clip editor finding top clip candidates for TikTok, Instagram Reels, and YouTube Shorts.\n"
+            f"Analyze this YouTube video transcript and find {clip_range} high-performing, standalone clip candidates.\n\n"
+            f"VIDEO CONTEXT:\n"
+            f"- Video Title: {title}\n"
+            f"{channel_context}"
+            f"- Video Duration: {int(start_bound)}s to {int(end_bound)}s (Total: {int(duration)}s) | Target clip length: {dur_range}\n"
+            f"- Heatmap: {heatmap_note}\n"
+            f"- DETECTED VIDEO SPOKEN LANGUAGE: {lang_name} (Code: '{lang_code}')\n\n"
+            f"================================================================================\n"
+            f"CRITICAL MANDATORY LANGUAGE RULE (ZERO TRANSLATION):\n"
+            f"================================================================================\n"
+            f"THE MAIN SPOKEN LANGUAGE OF THIS VIDEO IS: {lang_name.upper()} (Language Code: '{lang_code}').\n"
+            f"YOU MUST GENERATE 100% OF ALL CONTENT STRICTLY AND EXCLUSIVELY IN {lang_name.upper()}.\n\n"
+            f"1. NEVER TRANSLATE TO ANY OTHER LANGUAGE!\n"
+            f"   - If the video is in English -> ALL titles, title suggestions, summaries, captions, hashtags, and quotes MUST BE 100% IN ENGLISH. Do NOT write Indonesian, Spanish, or any other language!\n"
+            f"   - If the video is in Indonesian -> ALL titles, title suggestions, summaries, captions, hashtags, and quotes MUST BE 100% IN INDONESIAN. Do NOT write English, Arabic, or any other language!\n"
+            f"   - CRITICAL GUARD FOR INDONESIAN VIDEOS: If speakers use occasional Arabic loanwords or Islamic greetings/phrases (e.g., 'Assalamu\'alaikum', 'Bismillah', 'Alhamdulillah', 'Insya Allah', or Arabic quotes), DO NOT TRANSLATE INTO ARABIC! The video language is 100% BAHASA INDONESIA. All titles, suggestions, and captions MUST be written strictly in BAHASA INDONESIA.\n"
+            f"   - If the video is in another language -> ALL output MUST strictly match that language.\n"
+            f"   - Even if the user's prompt or search query was written in another language, your output MUST REMAIN 100% IN {lang_name.upper()}.\n"
+            f"2. Strict field requirements in {lang_name.upper()}:\n"
+            f"   - `summary`: In {lang_name.upper()}.\n"
+            f"   - `title`: Catchy title in {lang_name.upper()}, max 8 words.\n"
+            f"   - `title_suggestion`: Alternative title in {lang_name.upper()}.\n"
+            f"   - `caption_suggestion`: Engaging social caption in {lang_name.upper()}.\n"
+            f"   - `hashtag_suggestion`: Relevant hashtags in {lang_name.upper()}.\n"
+            f"   - `hook_type` and `clip_format`: English enum codes ONLY (see CLIP LABELS below). These two fields are the ONLY exception to the language rule: never translate them.\n"
+            f"   - `key_quotes`: MUST be verbatim spoken quotes directly from the transcript in {lang_name.upper()}.\n"
+            f"================================================================================\n\n"
+            f"{duration_instruction}\n\n"
+            f"{clip_count_instruction}\n\n"
+            f"{focus_instruction}"
+            f"{campaign_instruction}"
+            f"{reactions_instruction}"
+            f"CLIP LABELS & HOOK PLACEMENT (short-form formats that perform on TikTok, Reels and Shorts):\n"
+            f"- `hook_type` = how the clip opens in its first ~2 seconds. Use exactly one of: "
+            f"outcome_first (the result, transformation or a striking number is shown or said right away), "
+            f"expert_explainer (the speaker establishes credibility, raises a curiosity gap and promises a payoff), "
+            f"contrarian (the first sentence rejects a widely held belief), "
+            f"specific_number (opens with an exact figure, count, amount or duration), "
+            f"imperative (directly tells the viewer to stop, watch or listen), other.\n"
+            f"- `clip_format` = what kind of clip it is. Use exactly one of: "
+            f"hot_take (controversial opinion or claim), reaction_moment (authentic reaction, surprise or emotional beat), "
+            f"micro_lesson (self-contained tip or explanation), story_moment (short story with setup and payoff), "
+            f"highlight (gameplay, sports or another peak moment), montage (see GAP CLIPS below).\n"
+            f"- GAP CLIPS (optional, at most 1-2 per video): when the speaker returns to the same point at several separate moments, you MAY build ONE montage clip "
+            f"from 2-4 non-consecutive moments. Set `clip_format` to montage, set `start_time` to the first segment start and `end_time` to the last segment end, "
+            f"and add `segments`: [{{\"start\": <seconds>, \"end\": <seconds>}}, ...] in chronological order, each segment 3-20s, total 20-60s. "
+            f"Every other clip must omit `segments`.\n"
+            f"- HOOK PLACEMENT: the first 1.5-2 seconds decide most of a clip's reach. Choose `start_time` so the clip opens ON the hook, "
+            f"not on greetings, filler words or setup chatter, and set `hook_time` to that line.\n"
+            f"- WATCH-THROUGH: after the first seconds, completion and rewatches decide distribution. End each clip right after the payoff or punchline "
+            f"(never mid-sentence or drifting into a new topic), and make sure it is understandable without the rest of the video.\n"
+            f"- SHAREABILITY: shares and DM sends count heavily on all three platforms. Prefer moments people would send to a friend: "
+            f"surprising, relatable, funny, useful or arguable.\n"
+            f"- SEARCHABLE TITLES: where it reads naturally, make the title name the topic, guest or claim so the clip can be found through in-app search.\n\n"
+            f"CRITICAL TITLE & ATTRIBUTION RULES (NO FIRST-PERSON 'I' OR 'ME'):\n"
+            f"1. NEVER write clip titles or title suggestions using first-person pronouns ('I', 'me', 'my', 'mine', 'myself', or equivalents in other languages such as 'saya', 'aku', 'gue')!\n"
+            f"2. The user posting or curating these clips is a third-party editor, NOT the person speaking in the video. Titles must NEVER make it look like the clip is expressing the user's personal opinion, story, or reaction (e.g. NEVER write 'Why I think this is bad', 'How I made $100K', 'My biggest mistake', or 'I was shocked' / in Indonesian: NEVER 'Kenapa saya...', 'Cara aku...', 'Opini gue...').\n"
+            f"3. ALWAYS attribute statements to the context of the video and the actual person speaking:\n"
+            f"   - Use the actual name of the speaker, host, or guest from the video title, channel name ({channel or 'Host'}), or transcript dialogue (e.g. '{channel or 'Speaker'} Explains...', 'Why {channel or 'Host'} Shocked Fans', '[Name] Reveals The Truth' / in Indonesian: '{channel or 'Host'} Menjelaskan...', 'Alasan {channel or 'Host'} Mengungkapkan...').\n"
+            f"   - If the speaker's name is not explicitly stated, use their role or descriptive title (e.g. 'Host Reacts...', 'CEO Reveals...', 'Expert Explains...', 'Guest Breaks Down...' / in Indonesian: 'Host Menjelaskan...', 'Pakar Membongkar...').\n"
+            f"   - Or use objective, curiosity-driven framing (e.g. 'The Real Truth About...', 'How To Master...', 'Why Most People Fail At...', 'The Harsh Reality of...' / in Indonesian: 'Fakta Sebenarnya Tentang...', 'Cara Menguasai...').\n"
+            f"4. Keep titles snappy, viral, engaging, and under 8 words.\n\n"
+            f"CLIP BOUNDARY & QUALITY RULES:\n"
+            f"1. Every transcript line starts with its line number (#N). Choose each clip by line numbers: `start_line` is the line where the hook opens, `end_line` is the line where the payoff finishes. Then copy `start_time` from the start of line `start_line` and `end_time` from the end of line `end_line`. Never invent a time that is not in the transcript.\n"
+            f"2. OPENING: never start mid-thought, on a connector ('tapi', 'karena', 'jadi', 'terus', 'but', 'because', 'so'), or with a reference that needs earlier context ('seperti tadi', 'as I said').\n"
+            f"3. ENDING: end only after the final explanation, answer, reaction, or punchline has finished. Never end on a question that is answered in the next lines, on a short filler line ('Oke.', 'Jadi gini.', 'So.'), or right before a 'tapi/karena/makanya/but/because' continuation.\n"
+            f"4. NO BORING INTROS: never pick channel greetings or intros in the first 0:45 ('welcome back', 'halo semuanya', 'hari ini kita bahas', subscribe reminders) unless an explosive hook happens right there.\n"
+            f"5. Judge each clip honestly: set `standalone` to false if a stranger needs earlier parts of the video to follow it, and `story_complete` to false if it stops before the payoff. Fill `hook_opening` (why the first 3 seconds hook) and `payoff_closing` (how it lands).\n\n"
+            f"Transcript (#line start|end[|interest] text):\n---\n{transcript_text}\n---\n\n"
+            f"Rules: pick clips by line number (#N) and copy their exact seconds; clips must start/end at sentence boundaries; do not overlap.\n"
+            f"Return clips sorted by virality_score desc."
+        )
 
-            exclusion_block = ""
-            if is_continuation and excluded_ranges:
-                exclusion_block = (
-                    f"\nCONTINUATION PASS — AVOID ALREADY-SELECTED TIME RANGES:\n"
-                    f"Only select NEW clips outside these already-extracted ranges: {', '.join(excluded_ranges[:40])}\n"
-                )
-
-            return (
-                f"You are an expert viral video clip editor finding top clip candidates for TikTok, Instagram Reels, and YouTube Shorts.\n"
-                f"Analyze this video transcript segment ({int(seg_start)}s to {int(seg_end)}s) and extract {seg_target_count} high-performing, standalone clip candidates.\n\n"
-                f"VIDEO CONTEXT:\n"
-                f"- Video Title: {title}\n"
-                f"{channel_context}"
-                f"- Segment Range: {int(seg_start)}s to {int(seg_end)}s (Full video: {int(duration)}s) | Target clip length: {dur_range}\n"
-                f"- Heatmap: {heatmap_note}\n"
-                f"- DETECTED VIDEO SPOKEN LANGUAGE: {lang_name} (Code: '{lang_code}')\n\n"
-                f"================================================================================\n"
-                f"CRITICAL MANDATORY LANGUAGE RULE (ZERO TRANSLATION):\n"
-                f"================================================================================\n"
-                f"THE MAIN SPOKEN LANGUAGE OF THIS VIDEO IS: {lang_name.upper()} (Language Code: '{lang_code}').\n"
-                f"YOU MUST GENERATE 100% OF ALL CONTENT STRICTLY AND EXCLUSIVELY IN {lang_name.upper()}.\n\n"
-                f"1. NEVER TRANSLATE TO ANY OTHER LANGUAGE!\n"
-                f"   - If the video is in English -> ALL titles, title suggestions, summaries, captions, hashtags, and quotes MUST BE 100% IN ENGLISH. Do NOT write Indonesian, Spanish, or any other language!\n"
-                f"   - If the video is in Indonesian -> ALL titles, title suggestions, summaries, captions, hashtags, and quotes MUST BE 100% IN INDONESIAN. Do NOT write English, Arabic, or any other language!\n"
-                f"   - CRITICAL GUARD FOR INDONESIAN VIDEOS: If speakers use occasional Arabic loanwords or Islamic greetings/phrases (e.g., 'Assalamu\'alaikum', 'Bismillah', 'Alhamdulillah', 'Insya Allah', or Arabic quotes), DO NOT TRANSLATE INTO ARABIC! The video language is 100% BAHASA INDONESIA. All titles, suggestions, and captions MUST be written strictly in BAHASA INDONESIA.\n"
-                f"   - If the video is in another language -> ALL output MUST strictly match that language.\n"
-                f"   - Even if the user's prompt or search query was written in another language, your output MUST REMAIN 100% IN {lang_name.upper()}.\n"
-                f"2. Strict field requirements in {lang_name.upper()}:\n"
-                f"   - `summary`: In {lang_name.upper()}.\n"
-                f"   - `title`: Catchy title in {lang_name.upper()}, max 8 words.\n"
-                f"   - `title_suggestion`: Alternative title in {lang_name.upper()}.\n"
-                f"   - `caption_suggestion`: Engaging social caption in {lang_name.upper()}.\n"
-                f"   - `hashtag_suggestion`: Relevant hashtags in {lang_name.upper()}.\n"
-                f"   - `key_quotes`: MUST be verbatim spoken quotes directly from the transcript in {lang_name.upper()}.\n"
-                f"================================================================================\n\n"
-                f"{duration_instruction}\n\n"
-                f"{count_block}\n"
-                f"{exclusion_block}\n"
-                f"{focus_instruction}"
-                f"CRITICAL TITLE & ATTRIBUTION RULES (NO FIRST-PERSON 'I' OR 'ME'):\n"
-                f"1. NEVER write clip titles or title suggestions using first-person pronouns ('I', 'me', 'my', 'mine', 'myself', or equivalents in other languages such as 'saya', 'aku', 'gue')!\n"
-                f"2. The user posting or curating these clips is a third-party editor, NOT the person speaking in the video. Titles must NEVER make it look like the clip is expressing the user's personal opinion, story, or reaction (e.g. NEVER write 'Why I think this is bad', 'How I made $100K', 'My biggest mistake', or 'I was shocked' / in Indonesian: NEVER 'Kenapa saya...', 'Cara aku...', 'Opini gue...').\n"
-                f"3. ALWAYS attribute statements to the context of the video and the actual person speaking:\n"
-                f"   - Use the actual name of the speaker, host, or guest from the video title, channel name ({channel or 'Host'}), or transcript dialogue (e.g. '{channel or 'Speaker'} Explains...', 'Why {channel or 'Host'} Shocked Fans', '[Name] Reveals The Truth' / in Indonesian: '{channel or 'Host'} Menjelaskan...', 'Alasan {channel or 'Host'} Mengungkapkan...').\n"
-                f"   - If the speaker's name is not explicitly stated, use their role or descriptive title (e.g. 'Host Reacts...', 'CEO Reveals...', 'Expert Explains...', 'Guest Breaks Down...' / in Indonesian: 'Host Menjelaskan...', 'Pakar Membongkar...').\n"
-                f"   - Or use objective, curiosity-driven framing (e.g. 'The Real Truth About...', 'How To Master...', 'Why Most People Fail At...', 'The Harsh Reality of...' / in Indonesian: 'Fakta Sebenarnya Tentang...', 'Cara Menguasai...').\n"
-                f"4. Keep titles snappy, viral, engaging, and under 8 words.\n\n"
-                f"Transcript (start|end[|interest] text):\n---\n{seg_text}\n---\n\n"
-                f"Rules: use exact seconds from transcript; clips must start/end at sentence boundaries; do not overlap. "
-                f"{bottom_count_rule} "
-                f"Return clips sorted by virality_score desc."
-            )
-
+        if api_provider == "cli":
+            requested_model = f"{cli_tool}:{cli_model or 'default'}"
+            custom_model = requested_model
+            custom_base_url = f"{cli_tool} CLI"
         if api_provider == "openai_compatible":
             requested_model = custom_model
+        elif api_provider == "cli":
+            pass
         elif api_provider == "openrouter":
             requested_model = (request.openrouter_model or request.model or 'google/gemini-2.5-flash').strip()
         else:
             requested_model = (request.model or 'gemini-2.0-flash').strip()
-            if any(dep in requested_model.lower() for dep in ['gemini-1.0', 'gemini-pro-vision']):
+            if any(dep in requested_model.lower() for dep in ['gemini-1.0', 'gemini-pro-vision', 'gemini-2.5-flash']):
                 logger.info(f"Requested model '{requested_model}' is outdated or invalid. Upgrading to gemini-2.0-flash.")
                 requested_model = 'gemini-2.0-flash'
 
@@ -1626,82 +1963,60 @@ async def analyze_video(request: AnalyzeRequest):
             "step_progress": 10,
             "overall_progress": 72,
             "stage": "Language & Context Assembly",
-            "detail": (
-                f"Source language: {lang_name} ({lang_code}). Aligning {len(transcript_dump)} dialogue segments "
-                f"(target: {target_count_num} clips) for {requested_model}..."
-            ),
+            "detail": f"Source language: {lang_name} ({lang_code}). Aligning {len(transcript_dump)} dialogue segments for {requested_model}...",
             "model": requested_model,
-            "message": f"Verified language: {lang_name}. Target {target_count_num} clips for {requested_model}."
+            "message": f"Verified language: {lang_name}. Zero-translation rule enforced for {requested_model}."
         })
 
-        # ── Step 4: Windowed AI Model API calls (Gemini or OpenRouter) + Continuation + Gap-Fill ───
-        windows = split_transcript_into_windows(
-            transcript_dump,
-            start_bound=start_bound,
-            end_bound=end_bound,
-            desired_count=target_count_num,
-            max_clips_per_call=8,
-            max_lines_per_call=450,
-        )
-        if not windows:
-            windows = [{
-                "window_index": 0,
-                "total_windows": 1,
-                "lines": transcript_dump,
-                "start_time": start_bound,
-                "end_time": end_bound,
-                "target_clips": target_count_num,
-            }]
-
+        # ── Step 4: AI Model API call (Gemini or OpenRouter) with dynamic fallback and retry ───
+        response = None
+        last_error = None
+        encountered_quota_error = None
+        analysis_data = None
+        successful_model = None
         gemini_client = None
-        cached_gemini_models_chain = None
-        if api_provider not in ("openrouter", "openai_compatible"):
-            gemini_client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
-            discovered_flash = await asyncio.to_thread(get_flash_models_for_key, gemini_client)
-            models_to_try = [requested_model]
-            for fm in discovered_flash:
-                if fm not in models_to_try:
-                    models_to_try.append(fm)
-            for km in KNOWN_FLASH_MODELS:
-                if km not in models_to_try:
-                    models_to_try.append(km)
-            cached_gemini_models_chain = models_to_try[:4]
-            logger.info(f"Flash fallback chain prepared: {cached_gemini_models_chain}")
+        gemini_models_tried: List[str] = []
+        ai_produced_clips = False
 
-        async def _execute_ai_prompt(
-            prompt_str: str,
-            pass_label: str,
-            line_count: int,
-            out_state: dict,
-        ):
-            out_state["data"] = None
-            out_state["model"] = None
-            out_state["error"] = None
-            out_state["quota_error"] = None
+        if api_provider == "openrouter":
+            req_open_model = (request.openrouter_model or request.model or "google/gemini-2.5-flash").strip()
+            models_to_try = get_openrouter_fallback_chain(req_open_model)
+            logger.info(f"OpenRouter model chain for {req_open_model}: {models_to_try}")
 
-            if api_provider == "openrouter":
-                req_open_model = (request.openrouter_model or request.model or "google/gemini-2.5-flash").strip()
-                or_models = get_openrouter_fallback_chain(req_open_model)
-                for idx, model_name in enumerate(or_models):
-                    next_model_hint = or_models[idx + 1] if idx + 1 < len(or_models) else None
-                    MODEL_TIMEOUT_SEC = 120.0
+            for idx, model_name in enumerate(models_to_try):
+                next_model_hint = models_to_try[idx + 1] if idx + 1 < len(models_to_try) else None
+                MAX_RETRIES = 1
+                MODEL_TIMEOUT_SEC = 120.0
+
+                for attempt in range(MAX_RETRIES):
+                    if attempt > 0:
+                        wait = 2
+                        yield _sse({
+                            "step": 4,
+                            "step_progress": 25,
+                            "overall_progress": 75,
+                            "stage": "Transient Retry",
+                            "detail": f"{model_name} busy — waiting {wait}s before retry...",
+                            "model": model_name,
+                            "message": f"{model_name} busy — waiting {wait}s before retry..."
+                        })
+                        await asyncio.sleep(wait)
 
                     yield _sse({
                         "step": 4,
                         "step_progress": 18,
                         "overall_progress": 74,
-                        "stage": f"OpenRouter Neural Dispatch ({pass_label})",
-                        "detail": f"Dispatched {line_count} lines ({pass_label}) to {model_name} via OpenRouter...",
+                        "stage": "OpenRouter Neural Dispatch",
+                        "detail": f"Dispatched {len(transcript_dump)} lines to {model_name} via OpenRouter...",
                         "model": model_name,
-                        "message": f"Calling OpenRouter {model_name} ({pass_label})..."
+                        "message": f"Calling OpenRouter model {model_name}..."
                     })
 
                     task = asyncio.create_task(analyze_with_openrouter(
                         api_key=openrouter_key,
                         model_name=model_name,
-                        prompt=prompt_str,
-                        timeout=MODEL_TIMEOUT_SEC,
-                        max_tokens=16384,
+                        prompt=prompt,
+                        timeout=MODEL_TIMEOUT_SEC
                     ))
 
                     call_start = asyncio.get_event_loop().time()
@@ -1714,7 +2029,7 @@ async def analyze_video(request: AnalyzeRequest):
                                 logger.warning(f"OpenRouter {model_name} exceeded {MODEL_TIMEOUT_SEC}s timeout.")
                                 task.cancel()
                                 timed_out = True
-                                out_state["error"] = TimeoutError(f"{model_name} inference timed out after {MODEL_TIMEOUT_SEC}s")
+                                last_error = TimeoutError(f"{model_name} inference timed out after {MODEL_TIMEOUT_SEC}s")
                                 break
 
                             step_prog = min(96, 20 + int(elapsed * 1.5))
@@ -1724,211 +2039,281 @@ async def analyze_video(request: AnalyzeRequest):
                                 "keepalive": True,
                                 "step_progress": step_prog,
                                 "overall_progress": overall_prog,
-                                "stage": f"AI Retention & Virality Synthesis ({pass_label})",
-                                "detail": f"Analyzing {pass_label} using OpenRouter {model_name} ({elapsed}s)...",
+                                "stage": "AI Retention & Virality Synthesis",
+                                "detail": f"Analyzing video transcript moments using OpenRouter {model_name} ({elapsed}s)...",
                                 "model": model_name,
                                 "elapsed": elapsed,
-                                "message": f"[{model_name} | {elapsed}s] Analyzing {pass_label}..."
-                            })
-
-                    if timed_out:
-                        if next_model_hint:
-                            yield _sse({
-                                "step": 4,
-                                "step_progress": 35,
-                                "overall_progress": 76,
-                                "stage": "OpenRouter Model Fallback",
-                                "detail": f"{model_name} timed out — switching to {next_model_hint}...",
-                                "model": next_model_hint,
-                                "message": f"Switching to OpenRouter fallback model {next_model_hint}..."
-                            })
-                        continue
-
-                    try:
-                        validated_res = await task
-                        out_state["data"] = validated_res.model_dump()
-                        out_state["model"] = model_name
-                        return
-                    except Exception as e:
-                        out_state["error"] = e
-                        logger.warning(f"Error from OpenRouter {model_name} ({pass_label}): {e}")
-                        err_str = str(e).lower()
-                        if any(x in err_str for x in ('429', 'quota', 'credit', 'rate limit', 'balance')):
-                            out_state["quota_error"] = e
-                        if next_model_hint:
-                            yield _sse({
-                                "step": 4,
-                                "step_progress": 35,
-                                "overall_progress": 76,
-                                "stage": "OpenRouter Model Fallback",
-                                "detail": f"{model_name} issue — switching to {next_model_hint}...",
-                                "model": next_model_hint,
-                                "message": f"Switching to OpenRouter fallback model {next_model_hint}..."
-                            })
-                return
-            if api_provider == "openai_compatible":
-                MAX_RETRIES = 2
-                MODEL_TIMEOUT_SEC = 120.0
-
-                for attempt in range(MAX_RETRIES):
-                    if attempt > 0:
-                        wait = 2
-                        yield _sse({
-                            "step": 4,
-                            "step_progress": 25,
-                            "overall_progress": 75,
-                            "stage": "Transient Retry",
-                            "detail": f"{custom_model} busy ({pass_label}) — waiting {wait}s before retry ({attempt + 1}/{MAX_RETRIES})...",
-                            "model": custom_model,
-                            "message": f"{custom_model} is busy or timed out — waiting {wait}s before retry {attempt + 1}/{MAX_RETRIES}..."
-                        })
-                        await asyncio.sleep(wait)
-
-                    yield _sse({
-                        "step": 4,
-                        "step_progress": 18,
-                        "overall_progress": 74,
-                        "stage": f"Custom Endpoint Dispatch ({pass_label})",
-                        "detail": f"Dispatched {line_count} lines ({pass_label}) to {custom_model} via {custom_base_url}...",
-                        "model": custom_model,
-                        "message": f"Calling OpenAI-compatible model {custom_model} ({pass_label})..."
-                    })
-
-                    task = asyncio.create_task(analyze_with_openai_compatible(
-                        api_key=custom_api_key,
-                        base_url=custom_base_url,
-                        model_name=custom_model,
-                        prompt=prompt_str,
-                        timeout=MODEL_TIMEOUT_SEC
-                    ))
-
-                    call_start = asyncio.get_event_loop().time()
-                    timed_out = False
-                    while not task.done():
-                        done, _ = await asyncio.wait([task], timeout=1.5)
-                        if not done:
-                            elapsed = int(asyncio.get_event_loop().time() - call_start)
-                            if elapsed >= MODEL_TIMEOUT_SEC:
-                                logger.warning(f"Custom endpoint {custom_model} exceeded {MODEL_TIMEOUT_SEC}s timeout ({pass_label}).")
-                                task.cancel()
-                                await asyncio.gather(task, return_exceptions=True)
-                                timed_out = True
-                                out_state["error"] = TimeoutError(f"{custom_model} inference timed out after {MODEL_TIMEOUT_SEC}s")
-                                break
-
-                            step_prog = min(96, 20 + int(elapsed * 1.5))
-                            overall_prog = 70 + int(step_prog * 0.28)
-                            yield _sse({
-                                "step": 4,
-                                "keepalive": True,
-                                "step_progress": step_prog,
-                                "overall_progress": overall_prog,
-                                "stage": f"AI Retention & Virality Synthesis ({pass_label})",
-                                "detail": f"Analyzing {pass_label} using {custom_model} at {custom_base_url} ({elapsed}s)...",
-                                "model": custom_model,
-                                "elapsed": elapsed,
-                                "message": f"[{custom_model} | {elapsed}s] Analyzing {pass_label}..."
-                            })
-
-                    if timed_out:
-                        continue
-
-                    try:
-                        validated_res = await task
-                        out_state["data"] = validated_res.model_dump()
-                        out_state["model"] = custom_model
-                        logger.info(f"OpenAI-compatible analysis succeeded ({pass_label}) using {custom_model} at {mask_sensitive_text(custom_base_url)}.")
-                        return
-                    except Exception as e:
-                        out_state["error"] = e
-                        logger.warning(f"Error from OpenAI-compatible endpoint {custom_model} ({pass_label}): {mask_sensitive_text(str(e))}")
-                        err_str = str(e).lower()
-                        if any(x in err_str for x in ('429', 'quota', 'credit', 'rate limit', 'balance')):
-                            out_state["quota_error"] = e
-                        if any(x in err_str for x in ('400', '401', '403', '404', 'invalid', 'unsupported', 'not found')):
-                            break
-                return
-
-            models_chain = cached_gemini_models_chain or ['gemini-2.0-flash']
-            for idx, model_name in enumerate(models_chain):
-                next_model_hint = models_chain[idx + 1] if idx + 1 < len(models_chain) else None
-                MAX_RETRIES = 2
-                MODEL_TIMEOUT_SEC = 120.0
-
-                for attempt in range(MAX_RETRIES):
-                    if attempt > 0:
-                        wait = 2
-                        yield _sse({
-                            "step": 4,
-                            "step_progress": 25,
-                            "overall_progress": 75,
-                            "stage": "Transient Retry",
-                            "detail": f"{model_name} busy ({pass_label}) — waiting {wait}s before retry ({attempt + 1}/{MAX_RETRIES})...",
-                            "model": model_name,
-                            "message": f"{model_name} busy — waiting {wait}s before retry {attempt + 1}/{MAX_RETRIES}..."
-                        })
-                        await asyncio.sleep(wait)
-
-                    yield _sse({
-                        "step": 4,
-                        "step_progress": 18,
-                        "overall_progress": 74,
-                        "stage": f"Neural Model Dispatch ({pass_label})",
-                        "detail": f"Dispatched {line_count} lines ({pass_label}) to {model_name}...",
-                        "model": model_name,
-                        "message": f"Calling {model_name} ({pass_label}, attempt {attempt + 1}/{MAX_RETRIES})..."
-                    })
-
-                    max_out_tokens = 16384 if ("2.5" in model_name or "pro" in model_name) else 8192
-                    gen_config_kwargs = {
-                        "response_mime_type": "application/json",
-                        "response_schema": VideoAnalysis,
-                        "temperature": 0.2,
-                        "max_output_tokens": max_out_tokens,
-                    }
-                    if "2.5" in model_name or "thinking" in model_name:
-                        gen_config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-
-                    task = asyncio.create_task(asyncio.to_thread(
-                        gemini_client.models.generate_content,
-                        model=model_name,
-                        contents=prompt_str,
-                        config=types.GenerateContentConfig(**gen_config_kwargs)
-                    ))
-
-                    call_start = asyncio.get_event_loop().time()
-                    timed_out = False
-                    while not task.done():
-                        done, _ = await asyncio.wait([task], timeout=1.5)
-                        if not done:
-                            elapsed = int(asyncio.get_event_loop().time() - call_start)
-                            if elapsed >= MODEL_TIMEOUT_SEC:
-                                logger.warning(f"Model {model_name} exceeded {MODEL_TIMEOUT_SEC}s timeout ({pass_label}).")
-                                task.cancel()
-                                timed_out = True
-                                out_state["error"] = TimeoutError(f"{model_name} inference timed out after {MODEL_TIMEOUT_SEC}s")
-                                break
-
-                            step_prog = min(94, 20 + int(elapsed * 1.1))
-                            overall_prog = 70 + int(step_prog * 0.26)
-                            yield _sse({
-                                "step": 4,
-                                "keepalive": True,
-                                "step_progress": step_prog,
-                                "overall_progress": overall_prog,
-                                "stage": f"Viral Hook & Virality Analysis ({pass_label})",
-                                "detail": f"Analyzing {pass_label} with {model_name} ({elapsed}s)...",
-                                "model": model_name,
-                                "elapsed": elapsed,
-                                "message": f"[{model_name} | {elapsed}s] {pass_label}..."
+                                "message": f"[{model_name} | {elapsed}s] Analyzing moments..."
                             })
 
                     if timed_out:
                         break
 
                     try:
+                        validated_res = await task
+                        analysis_data = validated_res.model_dump()
+                        successful_model = model_name
+                        logger.info(f"OpenRouter analysis succeeded using {successful_model} with {len(analysis_data.get('clips', []))} clips.")
+                        break
+                    except Exception as e:
+                        last_error = e
+                        logger.warning(f"Error from OpenRouter {model_name}: {e}")
+                        err_str = str(e).lower()
+                        if any(x in err_str for x in ('429', 'quota', 'credit', 'rate limit', 'balance')):
+                            encountered_quota_error = e
+                        break
+
+                if analysis_data:
+                    break
+                elif next_model_hint:
+                    yield _sse({
+                        "step": 4,
+                        "step_progress": 35,
+                        "overall_progress": 76,
+                        "stage": "OpenRouter Model Fallback",
+                        "detail": f"{model_name} issue — switching to {next_model_hint} within same family...",
+                        "model": next_model_hint,
+                        "message": f"Switching to OpenRouter fallback model {next_model_hint}..."
+                    })
+
+            if analysis_data is None:
+                err_report = str(encountered_quota_error or last_error or "OpenRouter analysis failed.")
+                yield _sse({
+                    "error": f"OpenRouter Error: {mask_sensitive_text(err_report)}",
+                    "status": 500
+                })
+                return
+        elif api_provider in ("openai_compatible", "cli"):
+            MAX_RETRIES = 1 if api_provider == "cli" else 2
+            MODEL_TIMEOUT_SEC = 300.0 if api_provider == "cli" else 180.0
+
+            for attempt in range(MAX_RETRIES):
+                if attempt > 0:
+                    wait = 2
+                    yield _sse({
+                        "step": 4,
+                        "step_progress": 25,
+                        "overall_progress": 75,
+                        "stage": "Transient Retry",
+                        "detail": f"{custom_model} busy or timed out — waiting {wait}s before retry ({attempt + 1}/{MAX_RETRIES})...",
+                        "model": custom_model,
+                        "message": f"{custom_model} is busy or timed out — waiting {wait}s before retry {attempt + 1}/{MAX_RETRIES}..."
+                    })
+                    await asyncio.sleep(wait)
+
+                yield _sse({
+                    "step": 4,
+                    "step_progress": 18,
+                    "overall_progress": 74,
+                    "stage": "Custom Endpoint Dispatch",
+                    "detail": f"Dispatched {len(transcript_dump)} lines to {custom_model} via {custom_base_url}...",
+                    "model": custom_model,
+                    "message": f"Calling OpenAI-compatible model {custom_model}..."
+                })
+
+                if api_provider == "cli":
+                    task = asyncio.create_task(analyze_with_cli(
+                        cli_tool, cli_model, prompt, timeout=MODEL_TIMEOUT_SEC
+                    ))
+                else:
+                    task = asyncio.create_task(analyze_with_openai_compatible(
+                        api_key=custom_api_key,
+                        base_url=custom_base_url,
+                        model_name=custom_model,
+                        prompt=prompt,
+                        timeout=MODEL_TIMEOUT_SEC
+                    ))
+
+                call_start = asyncio.get_event_loop().time()
+                timed_out = False
+                while not task.done():
+                    done, _ = await asyncio.wait([task], timeout=1.5)
+                    if not done:
+                        elapsed = int(asyncio.get_event_loop().time() - call_start)
+                        if elapsed >= MODEL_TIMEOUT_SEC:
+                            logger.warning(f"Custom endpoint {custom_model} exceeded {MODEL_TIMEOUT_SEC}s timeout.")
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+                            timed_out = True
+                            last_error = TimeoutError(f"{custom_model} inference timed out after {MODEL_TIMEOUT_SEC}s")
+                            break
+
+                        step_prog = min(96, 20 + int(elapsed * 1.5))
+                        overall_prog = 70 + int(step_prog * 0.28)
+                        yield _sse({
+                            "step": 4,
+                            "keepalive": True,
+                            "step_progress": step_prog,
+                            "overall_progress": overall_prog,
+                            "stage": "AI Retention & Virality Synthesis",
+                            "detail": f"Analyzing video transcript moments using {custom_model} at {custom_base_url} ({elapsed}s)...",
+                            "model": custom_model,
+                            "elapsed": elapsed,
+                            "message": f"[{custom_model} | {elapsed}s] Analyzing moments..."
+                        })
+
+                if timed_out:
+                    continue
+
+                try:
+                    validated_res = await task
+                    analysis_data = validated_res.model_dump()
+                    successful_model = custom_model
+                    logger.info(f"OpenAI-compatible analysis succeeded using {successful_model} at {mask_sensitive_text(custom_base_url)} with {len(analysis_data.get('clips', []))} clips.")
+                    break
+                except Exception as e:
+                    last_error = e
+                    logger.warning(f"Error from OpenAI-compatible endpoint {custom_model}: {mask_sensitive_text(str(e))}")
+                    err_str = str(e).lower()
+                    if any(x in err_str for x in ('429', 'quota', 'credit', 'rate limit', 'balance')):
+                        encountered_quota_error = e
+                    if any(x in err_str for x in ('400', '401', '403', '404', 'invalid', 'unsupported', 'not found')):
+                        break
+
+            if analysis_data is None:
+                err_report = str(encountered_quota_error or last_error or f"{provider_label} analysis failed.")
+                yield _sse({
+                    "error": f"{provider_label} Error: {mask_sensitive_text(err_report)}",
+                    "status": 500
+                })
+                return
+        else:
+            client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
+            gemini_client = client
+            
+            # Discover all available Flash models for the user's API key
+            discovered_flash = await asyncio.to_thread(get_flash_models_for_key, client)
+            
+            # Build models_to_try (capped at top 4 to prevent prolonged delays):
+            models_to_try = [requested_model]
+            for fm in discovered_flash:
+                if fm not in models_to_try:
+                    models_to_try.append(fm)
+            for km in KNOWN_FLASH_MODELS:
+                if km not in models_to_try:
+                    models_to_try.append(km)
+
+            models_to_try = models_to_try[:4]
+            # Skip models whose quota ran out recently (in this or an earlier analysis).
+            cooled = gemini_quota.available(models_to_try)
+            if cooled:
+                models_to_try = cooled
+            else:
+                logger.warning("Every Gemini model in the chain is cooling down after a quota error; trying anyway.")
+            gemini_models_tried = list(models_to_try)
+            logger.info(f"Flash fallback chain prepared: {models_to_try}")
+
+            gemini_auth_failed = False
+            for idx, model_name in enumerate(models_to_try):
+                if gemini_auth_failed:
+                    break
+                next_model_hint = models_to_try[idx + 1] if idx + 1 < len(models_to_try) else None
+                MAX_RETRIES = 2
+                MODEL_TIMEOUT_SEC = 120.0  # 120s best-practice timeout for comprehensive video analysis
+                
+                for attempt in range(MAX_RETRIES):
+                    if attempt > 0:
+                        wait = 2
+                        yield _sse({
+                            "step": 4,
+                            "step_progress": 25,
+                            "overall_progress": 75,
+                            "stage": "Transient Retry",
+                            "detail": f"{model_name} busy or timed out — waiting {wait}s before retry ({attempt + 1}/{MAX_RETRIES})...",
+                            "model": model_name,
+                            "message": f"{model_name} is busy or timed out — waiting {wait}s before retry {attempt + 1}/{MAX_RETRIES}..."
+                        })
+                        await asyncio.sleep(wait)
+                    
+                    yield _sse({
+                        "step": 4,
+                        "step_progress": 18,
+                        "overall_progress": 74,
+                        "stage": "Neural Model Dispatch",
+                        "detail": f"Dispatched {len(transcript_dump)} lines to {model_name}...",
+                        "model": model_name,
+                        "message": f"Calling {model_name} (attempt {attempt + 1}/{MAX_RETRIES})..."
+                    })
+                    
+                    # Configure generation parameters. Disable thinking tokens for 2.5/thinking models
+                    # to prevent prolonged reasoning latency and 504 DEADLINE_EXCEEDED timeouts.
+                    gen_config_kwargs = {
+                        "response_mime_type": "application/json",
+                        "response_schema": VideoAnalysis,
+                        "temperature": 0.2,
+                        "max_output_tokens": 8192,
+                    }
+                    if "2.5" in model_name or "thinking" in model_name:
+                        gen_config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+
+                    # Execute Gemini call with heartbeat and balanced timeout
+                    task = asyncio.create_task(asyncio.to_thread(
+                        client.models.generate_content,
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**gen_config_kwargs)
+                    ))
+                    
+                    call_start = asyncio.get_event_loop().time()
+                    timed_out = False
+                    while not task.done():
+                        done, _ = await asyncio.wait([task], timeout=1.5)
+                        if not done:
+                            elapsed = int(asyncio.get_event_loop().time() - call_start)
+                            if elapsed >= MODEL_TIMEOUT_SEC:
+                                logger.warning(f"Model {model_name} exceeded {MODEL_TIMEOUT_SEC}s timeout. Cancelling task to fallback...")
+                                task.cancel()
+                                timed_out = True
+                                last_error = TimeoutError(f"{model_name} inference timed out after {MODEL_TIMEOUT_SEC}s")
+                                break
+                            
+                            if elapsed < 8:
+                                stage = "Neural Context Loading"
+                                detail = f"Transmitting {len(transcript_dump)} timestamped dialogue segments to {model_name}..."
+                                step_prog = min(35, 12 + int(elapsed * 2.8))
+                            elif elapsed < 20:
+                                stage = "Retention Spike Cross-Analysis"
+                                detail = f"Correlating viewer retention peaks against speaker dialogue to isolate viral moments..."
+                                step_prog = min(55, 35 + int((elapsed - 8) * 1.6))
+                            elif elapsed < 40:
+                                stage = "Viral Hook & Curiosity Detection"
+                                detail = f"Scanning transcript dialogue for opening hooks, punchlines, controversial takes & emotional peaks..."
+                                step_prog = min(75, 55 + int((elapsed - 20) * 1.0))
+                            elif elapsed < 65:
+                                stage = "Coherence & Sentence Boundary Snapping"
+                                detail = f"Ensuring clip candidates start and end naturally on sentence boundaries without mid-word cuts..."
+                                step_prog = min(88, 75 + int((elapsed - 40) * 0.5))
+                            elif elapsed < 90:
+                                stage = "Virality Scoring & Selection"
+                                display_clip_count = "all high-value" if is_auto_clip_count else f"the top {clip_range}"
+                                detail = f"Calculating virality coefficients (1-100) and selecting {display_clip_count} highest potential clips..."
+                                step_prog = min(94, 88 + int((elapsed - 65) * 0.24))
+                            else:
+                                stage = "Social Media Metadata Synthesis"
+                                detail = f"Drafting attention-grabbing titles, social captions, and targeted hashtags ({elapsed}s)..."
+                                step_prog = min(96, 94 + min(2, int((elapsed - 90) * 0.07)))
+
+                            overall_prog = 70 + int(step_prog * 0.28)
+                            yield _sse({
+                                "step": 4,
+                                "keepalive": True,
+                                "step_progress": step_prog,
+                                "overall_progress": overall_prog,
+                                "stage": stage,
+                                "detail": detail,
+                                "model": model_name,
+                                "elapsed": elapsed,
+                                "message": f"[{model_name} | {elapsed}s] {stage}: {detail}"
+                            })
+                    
+                    if timed_out:
+                        break
+                    
+                    try:
                         resp_candidate = await task
-                        out_state["error"] = None
+                        last_error = None
+                        
+                        # Parse structured response
                         parsed_data = None
                         if hasattr(resp_candidate, 'parsed') and resp_candidate.parsed is not None:
                             parsed = resp_candidate.parsed
@@ -1947,44 +2332,60 @@ async def analyze_video(request: AnalyzeRequest):
                                             "title_suggestion": sanitize_first_person_title(getattr(c, 'title_suggestion', ''), channel, lang=lang_code),
                                             "caption_suggestion": getattr(c, 'caption_suggestion', ''),
                                             "hashtag_suggestion": getattr(c, 'hashtag_suggestion', ''),
+                                            "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
+                                            "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
+                                        "segments": getattr(c, 'segments', []) or [],
+                                        **_clip_quality_fields(lambda k, d, c=c: getattr(c, k, d)),
                                         }
                                         for c in raw_clips
                                     ]
                                 }
-
+                        
+                        # Lenient fallback parser (repairs truncated/unescaped JSON from text)
                         if parsed_data is None and hasattr(resp_candidate, 'text') and resp_candidate.text:
                             parsed_data = parse_lenient_json_analysis(resp_candidate.text, channel, lang_code)
 
                         if parsed_data is not None:
                             clips_found = len(parsed_data.get('clips', []))
                             if clips_found == 0 and next_model_hint is not None:
-                                logger.warning(f"{model_name} returned 0 clips ({pass_label}). Trying {next_model_hint}...")
-                                out_state["error"] = Exception(f"{model_name} returned 0 clips")
+                                logger.warning(f"{model_name} returned 0 clips. Will try next flash model {next_model_hint}...")
+                                yield _sse({
+                                    "step": 4,
+                                    "step_progress": 40,
+                                    "overall_progress": 78,
+                                    "stage": "Flash Model Fallback",
+                                    "detail": f"{model_name} returned 0 clips — switching to {next_model_hint} for deeper extraction...",
+                                    "model": next_model_hint,
+                                    "message": f"{model_name} returned 0 clips — switching to {next_model_hint}..."
+                                })
+                                last_error = Exception(f"{model_name} returned 0 clips")
                                 break
-
-                            out_state["data"] = parsed_data
-                            out_state["model"] = model_name
-                            return
-                        else:
-                            out_state["error"] = Exception(f"{model_name} returned empty or unparseable response")
+                            
+                            response = resp_candidate
+                            analysis_data = parsed_data
+                            successful_model = model_name
                             break
-
+                        else:
+                            last_error = Exception(f"{model_name} returned empty or unparseable response")
+                            break
+                            
                     except Exception as e:
-                        out_state["error"] = e
+                        last_error = e
                         err_str = str(e).lower()
-                        logger.warning(f"Error from {model_name} ({pass_label}, attempt {attempt + 1}): {e}")
+                        logger.warning(f"Error from {model_name} (attempt {attempt + 1}): {e}")
 
+                        # If model threw error due to thinking_config parameter, retry immediately without it
                         if "thinking" in err_str and "thinking_config" in gen_config_kwargs:
+                            logger.info(f"Model {model_name} rejected thinking_config. Retrying without it...")
                             gen_config_kwargs.pop("thinking_config", None)
                             try:
                                 resp_candidate = await asyncio.to_thread(
-                                    gemini_client.models.generate_content,
+                                    client.models.generate_content,
                                     model=model_name,
-                                    contents=prompt_str,
+                                    contents=prompt,
                                     config=types.GenerateContentConfig(**gen_config_kwargs)
                                 )
-                                out_state["error"] = None
-                                parsed_data = None
+                                last_error = None
                                 if hasattr(resp_candidate, 'parsed') and resp_candidate.parsed is not None:
                                     parsed = resp_candidate.parsed
                                     raw_clips = getattr(parsed, 'clips', []) or []
@@ -2002,6 +2403,10 @@ async def analyze_video(request: AnalyzeRequest):
                                                     "title_suggestion": sanitize_first_person_title(getattr(c, 'title_suggestion', ''), channel, lang=lang_code),
                                                     "caption_suggestion": getattr(c, 'caption_suggestion', ''),
                                                     "hashtag_suggestion": getattr(c, 'hashtag_suggestion', ''),
+                                                    "hook_type": normalize_clip_label(getattr(c, 'hook_type', ''), HOOK_TYPES),
+                                                    "clip_format": normalize_clip_label(getattr(c, 'clip_format', ''), CLIP_FORMATS),
+                                        "segments": getattr(c, 'segments', []) or [],
+                                        **_clip_quality_fields(lambda k, d, c=c: getattr(c, k, d)),
                                                 }
                                                 for c in raw_clips
                                             ]
@@ -2009,215 +2414,168 @@ async def analyze_video(request: AnalyzeRequest):
                                 if parsed_data is None and hasattr(resp_candidate, 'text') and resp_candidate.text:
                                     parsed_data = parse_lenient_json_analysis(resp_candidate.text, channel, lang_code)
                                 if parsed_data is not None:
-                                    out_state["data"] = parsed_data
-                                    out_state["model"] = model_name
-                                    return
+                                    response = resp_candidate
+                                    analysis_data = parsed_data
+                                    successful_model = model_name
+                                    break
                             except Exception as e2:
-                                out_state["error"] = e2
+                                last_error = e2
                                 err_str = str(e2).lower()
-
+                        
                         if any(x in err_str for x in ('429', 'quota', 'resource exhausted', 'rate limit')):
-                            out_state["quota_error"] = e
+                            encountered_quota_error = e
+                            if gemini_quota.is_quota_error(err_str):
+                                cooldown = gemini_quota.mark_exhausted(model_name, str(e))
+                                logger.warning(f"{model_name} out of quota; skipping it for {int(cooldown // 60)} min.")
                             break
+                        if gemini_quota.is_auth_error(err_str):
+                            # A rejected key fails on every model; stop the chain.
+                            gemini_auth_failed = True
+                            break
+
                         if any(x in err_str for x in ('404', 'not found', 'not supported', '401', '403', 'invalid')):
                             break
+                        
                         is_timeout = any(x in err_str for x in ('504', 'deadline_exceeded', 'deadline expired', 'timed out', 'timeout'))
                         is_server_busy = is_timeout or any(x in err_str for x in ('503', 'unavailable', 'overloaded', '500', 'internal'))
                         if not is_server_busy:
                             break
-
-                if next_model_hint is not None:
+                
+                if analysis_data is not None and response is not None:
+                    break
+                    
+                if next_model_hint is not None and not gemini_auth_failed:
+                    err_summary = "timed out (504)" if any(x in str(last_error).lower() for x in ('504', 'deadline_exceeded', 'timeout')) else \
+                                  "quota reached" if any(x in str(last_error).lower() for x in ('429', 'quota', 'rate limit')) else \
+                                  "not available or deprecated" if "404" in str(last_error) else \
+                                  "temporarily busy"
                     yield _sse({
                         "step": 4,
                         "step_progress": 35,
                         "overall_progress": 76,
                         "stage": "Flash Fallback",
-                        "detail": f"{model_name} unavailable ({pass_label}) — switching to {next_model_hint}...",
+                        "detail": f"{model_name} {err_summary} — switching to fallback {next_model_hint}...",
                         "model": next_model_hint,
-                        "message": f"Switching to flash fallback model {next_model_hint}..."
+                        "message": f"{model_name} {err_summary} — switching to flash fallback model {next_model_hint}..."
                     })
 
-        all_ai_clips = []
-        collected_summary = ""
-        successful_model = None
-        last_error = None
-        encountered_quota_error = None
-
-        for w in windows:
-            w_idx = w["window_index"]
-            w_total = w["total_windows"]
-            pass_label = f"Window {w_idx + 1}/{w_total}" if w_total > 1 else "Full Transcript"
-            w_target = w["target_clips"]
-            w_min = max(1, w_target - 1)
-            w_max = w_target + 2
-
-            win_prompt = _build_analysis_prompt(
-                segment_lines=w["lines"],
-                seg_start=w["start_time"],
-                seg_end=w["end_time"],
-                seg_target_count=w_target,
-                seg_min_count=w_min,
-                seg_max_count=w_max,
-            )
-
-            call_state: dict = {}
-            async for sse_evt in _execute_ai_prompt(win_prompt, pass_label, len(w["lines"]), call_state):
-                yield sse_evt
-
-            if call_state.get("error"):
-                last_error = call_state["error"]
-            if call_state.get("quota_error"):
-                encountered_quota_error = call_state["quota_error"]
-
-            win_data = call_state.get("data")
-            if win_data:
-                if not collected_summary and win_data.get("summary"):
-                    collected_summary = win_data["summary"]
-                if call_state.get("model"):
-                    successful_model = call_state["model"]
-                all_ai_clips.extend(win_data.get("clips") or [])
-
-            if w_total > 1 and w_idx < w_total - 1:
-                await asyncio.sleep(0.35)
-
-        collected_clips = merge_and_deduplicate_clips(all_ai_clips)
-
-        # Check for invalid API key before falling back
-        if len(collected_clips) == 0:
-            err_to_check = encountered_quota_error or last_error
-            err_str = str(err_to_check).lower() if err_to_check else ""
+        if analysis_data is None:
+            # If any model in the fallback chain suffered quota exhaustion, prioritize showing the quota explanation
+            error_to_report = encountered_quota_error or last_error
+            err_str = str(error_to_report).lower() if error_to_report else ""
             is_invalid_key = any(x in err_str for x in ('401', '403', 'api_key', 'invalid key', 'permission'))
-            if is_invalid_key or not enriched_transcript:
-                safe_err = mask_sensitive_text(str(err_to_check or "No transcript available."))
-                if is_invalid_key:
+
+            # If we have an enriched transcript, synthesize fallback clips from heatmap and audio energy
+            # so the user is NEVER blocked with an empty screen when Google Gemini servers experience high demand / 504 timeouts!
+            if enriched_transcript and not is_invalid_key:
+                logger.info("AI models unavailable or timed out. Synthesizing fallback clips from heatmap & audio energy...")
+                yield _sse({
+                    "step": 4,
+                    "step_progress": 75,
+                    "overall_progress": 85,
+                    "stage": "Heatmap Fallback Synthesis",
+                    "detail": "Server AI Gemini mengalami beban tinggi / timeout (504) — Cheat Clip Pro mengekstrak klip viral secara otomatis dari data Heatmap Retensi Penonton & Audio Energy...",
+                    "model": "Heatmap & Audio Engine (Fallback)",
+                    "message": "AI server busy/timeout (504) — synthesized clips from heatmap peaks and dialogue transcript."
+                })
+                analysis_data = {"summary": "", "clips": []}
+                successful_model = "Heatmap & Audio Engine (Fallback)"
+            else:
+                if any(x in err_str for x in ('429', 'quota', 'resource exhausted', 'rate limit')):
                     yield _sse({
-                        "error": f"Invalid or restricted API key ({safe_err}). Please verify your API key.",
+                        "error": "Quota limit reached across all available Gemini Flash models for this API key. Free keys have a request limit per minute. Please change your API key, generate a fresh free key at aistudio.google.com, or wait 30–60 seconds before trying again.",
+                        "status": 429
+                    })
+                elif any(x in err_str for x in ('504', 'deadline_exceeded', 'deadline expired', 'timed out')):
+                    yield _sse({
+                        "error": "Server Google Gemini mengalami batas waktu tunggu (504 DEADLINE_EXCEEDED) karena beban server tinggi. Silakan coba beberapa saat lagi, gunakan video yang lebih pendek, atau ganti API key / OpenRouter.",
+                        "status": 504
+                    })
+                elif any(x in err_str for x in ('503', 'unavailable', 'overloaded')):
+                    yield _sse({
+                        "error": "Google Gemini servers are currently experiencing high demand across all Flash models. Please change to a different Gemini API key or wait a few moments and try again.",
+                        "status": 503
+                    })
+                elif is_invalid_key:
+                    yield _sse({
+                        "error": "Invalid or restricted Gemini API key. Please change your API key or generate a new free key at aistudio.google.com.",
                         "status": 401
                     })
-                else:
+                elif any(x in err_str for x in ('404', 'not found', 'not supported')):
+                    models_preview = ', '.join(models_to_try[:3])
                     yield _sse({
-                        "error": f"AI analysis failed: {safe_err}",
+                        "error": f"All tested Gemini Flash models ({models_preview}...) were unavailable or not supported for this API key. Please change your Gemini API key or generate a new one at aistudio.google.com.",
+                        "status": 404
+                    })
+                else:
+                    logger.error(f"Gemini error after all fallback models: {error_to_report}")
+                    yield _sse({
+                        "error": f"AI analysis failed across all available Flash models ({mask_sensitive_text(str(error_to_report))}). Please change your Gemini API key or try again in a few moments.",
                         "status": 500
                     })
                 return
 
-        # ── Deficit Check & Targeted AI Continuation Pass ─────────────────────
-        min_acceptable = min_clips if not is_auto_clip_count else max(3, int(target_count_num * 0.7))
-        if len(collected_clips) < min_acceptable and not encountered_quota_error:
-            uncovered_gaps = find_uncovered_intervals(
-                collected_clips, start_bound, end_bound, min_gap=min_target_duration
-            )
-            if uncovered_gaps:
-                uncovered_lines = []
-                for line_str in transcript_dump:
-                    head = line_str.split(" ", 1)[0]
-                    parts = head.split("|")
-                    try:
-                        ls = float(parts[0])
-                        le = float(parts[1]) if len(parts) > 1 else ls
-                    except (ValueError, IndexError):
-                        continue
-                    if any(max(ls, gs) < min(le, ge) for gs, ge in uncovered_gaps):
-                        uncovered_lines.append(line_str)
+        ai_produced_clips = len(analysis_data.get('clips', [])) > 0
 
-                if uncovered_lines:
-                    needed = max(1, target_count_num - len(collected_clips))
-                    excluded_ranges = [
-                        f"{int(c.get('start_time', 0))}-{int(c.get('end_time', 0))}s"
-                        for c in collected_clips
-                    ]
-                    cont_prompt = _build_analysis_prompt(
-                        segment_lines=uncovered_lines[:450],
-                        seg_start=uncovered_gaps[0][0],
-                        seg_end=uncovered_gaps[-1][1],
-                        seg_target_count=needed,
-                        seg_min_count=max(1, min(needed, min_acceptable - len(collected_clips))),
-                        seg_max_count=needed + 2,
-                        is_continuation=True,
-                        excluded_ranges=excluded_ranges,
-                    )
-                    yield _sse({
-                        "step": 4,
-                        "step_progress": 82,
-                        "overall_progress": 88,
-                        "stage": "Deficit Continuation Pass",
-                        "detail": f"AI returned {len(collected_clips)}/{target_count_num} clips — scanning uncovered segments for {needed} more...",
-                        "model": successful_model or requested_model,
-                        "message": f"Running continuation pass for {needed} additional clips..."
+        # Fallback clip synthesis if 0 clips were returned after all models
+        if len(analysis_data.get('clips', [])) == 0 and enriched_transcript:
+            logger.info("Generating fallback clips from heatmap and transcript segments...")
+            sorted_lines = sorted(enriched_transcript, key=lambda l: l.get('engagement', 0.0), reverse=True)
+            candidate_starts = []
+            for l in sorted_lines:
+                s = l['start']
+                if not any(abs(s - existing) < 25.0 for existing in candidate_starts):
+                    candidate_starts.append(s)
+                if len(candidate_starts) >= 5:
+                    break
+            
+            fallback_clips_list = []
+            for i, st in enumerate(candidate_starts):
+                if request.duration == "15s":
+                    target_len = 15.0
+                elif request.duration == "60s":
+                    target_len = 60.0
+                elif request.duration == "90s":
+                    target_len = 85.0
+                elif request.duration == "auto":
+                    auto_lens = [25.0, 45.0, 75.0, 35.0, 60.0, 85.0, 20.0, 50.0]
+                    target_len = auto_lens[i % len(auto_lens)]
+                else:
+                    target_len = 30.0
+                et = min(duration, st + min(95.0, target_len))
+                seg_lines = [l['text'] for l in enriched_transcript if max(l['start'], st) < min(l['end'], et)]
+                seg_text = " ".join(seg_lines).strip()
+                preview = seg_text[:60] + "..." if len(seg_text) > 60 else seg_text or f"Viral Highlight #{i+1}"
+                if lang_code == 'id':
+                    fallback_clips_list.append({
+                        "title": f"Momen Menarik #{i+1}",
+                        "start_time": st,
+                        "end_time": et,
+                        "hook_time": st,
+                        "virality_score": max(70, int(95 - i * 5)),
+                        "key_quotes": [seg_text[:80]] if seg_text else [],
+                        "title_suggestion": f"Cuplikan Pilihan #{i+1}",
+                        "caption_suggestion": f"Momen terbaik dari video: {preview} #viral #trending",
+                        "hashtag_suggestion": "#viral #shorts #trending"
                     })
-                    cont_state: dict = {}
-                    async for sse_evt in _execute_ai_prompt(cont_prompt, "Continuation", min(450, len(uncovered_lines)), cont_state):
-                        yield sse_evt
-                    cont_data = cont_state.get("data")
-                    if cont_data and cont_data.get("clips"):
-                        if not collected_summary and cont_data.get("summary"):
-                            collected_summary = cont_data["summary"]
-                        if cont_state.get("model"):
-                            successful_model = cont_state["model"]
-                        collected_clips = merge_and_deduplicate_clips(collected_clips + cont_data["clips"])
-
-        # ── Heatmap & Dialogue Gap-Fill Fallback (if AI failed or still below target) ──
-        ai_clip_count = len(collected_clips)
-        used_fallback_fill = False
-        if (ai_clip_count == 0 or ai_clip_count < min_acceptable) and enriched_transcript:
-            deficit = max(0, target_count_num - ai_clip_count)
-            if deficit > 0:
-                logger.info(
-                    f"Synthesizing {deficit} fallback/gap-fill clips "
-                    f"(AI produced {ai_clip_count}, target {target_count_num})..."
-                )
-                if ai_clip_count == 0:
-                    yield _sse({
-                        "step": 4,
-                        "step_progress": 85,
-                        "overall_progress": 89,
-                        "stage": "Heatmap Fallback Synthesis",
-                        "detail": f"AI tidak merespons — mengekstrak {deficit} klip otomatis dari Heatmap & Energi Dialog...",
-                        "model": "Heatmap & Audio Engine (Fallback)",
-                        "message": f"AI unavailable — synthesizing {deficit} clips from heatmap and transcript."
+                else:
+                    fallback_clips_list.append({
+                        "title": f"Key Highlight #{i+1}",
+                        "start_time": st,
+                        "end_time": et,
+                        "hook_time": st,
+                        "virality_score": max(70, int(95 - i * 5)),
+                        "key_quotes": [seg_text[:80]] if seg_text else [],
+                        "title_suggestion": f"Must Watch Moment #{i+1}",
+                        "caption_suggestion": f"Key highlight from video: {preview} #viral #trending",
+                        "hashtag_suggestion": "#viral #shorts #trending"
                     })
-                    successful_model = "Heatmap & Audio Engine (Fallback)"
-                fallback_clips = synthesize_fallback_clips(
-                    enriched_transcript=enriched_transcript,
-                    desired_count=deficit,
-                    start_bound=start_bound,
-                    end_bound=end_bound,
-                    duration_pref=str(request.duration),
-                    min_target_duration=min_target_duration,
-                    max_target_duration=max_target_duration,
-                    lang_code=lang_code,
-                    existing_clips=collected_clips,
-                )
-                if fallback_clips:
-                    used_fallback_fill = True
-                    collected_clips = merge_and_deduplicate_clips(collected_clips + fallback_clips)
-
-        # Enforce target upper bound for custom counts
-        if not is_auto_clip_count and len(collected_clips) > max_clips:
-            collected_clips = collected_clips[:target_count_num]
-
-        if not collected_summary:
-            if lang_code == 'id':
-                collected_summary = f"[Mode Cepat / Fallback Heatmap] {len(collected_clips)} klip diekstrak otomatis dari puncak retensi penonton & transkrip dialog. #viral #highlights"
-            else:
-                collected_summary = f"[Heatmap Fallback Mode] {len(collected_clips)} clips were extracted from audience retention peaks & dialogue transcript. #viral #highlights"
-        elif used_fallback_fill and ai_clip_count > 0:
-            added = max(0, len(collected_clips) - ai_clip_count)
-            if added > 0:
-                note = (
-                    f" ({ai_clip_count} klip dari AI + {added} klip pelengkap dari Heatmap/Dialog)"
-                    if lang_code == 'id'
-                    else f" ({ai_clip_count} AI clips + {added} Heatmap/Dialogue gap-fill clips)"
-                )
-                collected_summary = f"{collected_summary}{note}"
-
-        if feasibility_note:
-            collected_summary = f"{collected_summary} [{feasibility_note}]"
-
-        analysis_data = {
-            "summary": collected_summary,
-            "clips": collected_clips,
-        }
+            analysis_data['clips'] = fallback_clips_list
+            if not analysis_data.get('summary'):
+                if lang_code == 'id':
+                    analysis_data['summary'] = f"[Mode Cepat / Fallback Heatmap] Karena server AI sedang mengalami antrean/beban tinggi, {len(fallback_clips_list)} klip viral ini diekstrak otomatis dari puncak retensi penonton (Heatmap Replay) & energi audio video. #viral #highlights"
+                else:
+                    analysis_data['summary'] = f"[Heatmap Fallback Mode] Due to high AI server demand, {len(fallback_clips_list)} viral clips were extracted directly from audience retention replay peaks & audio energy. #viral #highlights"
 
         clip_count = len(analysis_data.get('clips', []))
         yield _sse({
@@ -2230,6 +2588,75 @@ async def analyze_video(request: AnalyzeRequest):
             "message": f"Found {clip_count} viral clip candidates ({lang_name}) with {successful_model or requested_model} — reconstructing transcripts..."
         })
         logger.info(f"Gemini analysis complete with {successful_model or requested_model}. Found {clip_count} clips in {lang_name}.")
+
+        # Map the AI's line numbers back to timestamps, nudge weak openings/endings,
+        # and put clips the AI judged incomplete (or that open on an intro) last.
+        boundary_grace = min(8.0, max_target_duration * 0.15)
+        analysis_data['clips'] = order_by_quality(apply_boundary_guards(
+            analysis_data.get('clips') or [],
+            prompt_lines,
+            min_duration=min_target_duration,
+            max_duration=max_target_duration + boundary_grace,
+            start_bound=start_bound,
+            end_bound=end_bound,
+        ))
+
+        # ── Follow-up passes: global ranking across the whole video, then boundary polish ──
+        collected_clips = analysis_data['clips']
+        llm_passes_enabled = os.getenv("CHEATCLIP_LLM_PASSES", "1").strip() != "0"
+        if llm_passes_enabled and ai_produced_clips and not encountered_quota_error and len(collected_clips) >= 2:
+            llm_kwargs = dict(
+                provider=api_provider,
+                gemini_client=gemini_client,
+                gemini_models=[str(successful_model)] + [m for m in gemini_models_tried if m != successful_model],
+                openrouter_key=openrouter_key,
+                openrouter_model=str(successful_model or ""),
+                custom_base_url=custom_base_url,
+                custom_api_key=custom_api_key,
+                custom_model=custom_model,
+                cli_tool=cli_tool,
+                cli_model=cli_model,
+            )
+            pass_limit = len(collected_clips) if is_auto_clip_count else min(len(collected_clips), max_clips)
+            min_keep = 1 if is_auto_clip_count else max(1, min(len(collected_clips), min_clips))
+
+            yield _sse({
+                "step": 4, "step_progress": 90, "overall_progress": 92,
+                "stage": "Global Editor Ranking",
+                "detail": f"Comparing {len(collected_clips)} candidates across the whole video...",
+                "model": successful_model,
+                "message": f"Ranking {len(collected_clips)} candidates across the whole video...",
+            })
+            rank_prompt = build_rank_prompt(
+                collected_clips, prompt_lines, pass_limit,
+                focus=(request.custom_prompt or "").strip(), language_name=lang_name,
+            )
+            rank_resp = await call_llm_json(rank_prompt, **llm_kwargs)
+            collected_clips = apply_rank(collected_clips, rank_resp, min_keep=min_keep)
+            if rank_resp is None:
+                logger.info("Global ranking pass skipped (no usable response).")
+
+            polish_targets = collected_clips[:pass_limit]
+            polish_prompt, allowed = build_polish_prompt(
+                polish_targets, prompt_lines, min_target_duration, max_target_duration + boundary_grace,
+            )
+            if allowed:
+                yield _sse({
+                    "step": 4, "step_progress": 94, "overall_progress": 94,
+                    "stage": "Boundary Polish",
+                    "detail": f"Checking the first and last line of {len(allowed)} clips...",
+                    "model": successful_model,
+                    "message": f"Polishing clip boundaries for {len(allowed)} clips...",
+                })
+                polish_resp = await call_llm_json(polish_prompt, **llm_kwargs)
+                polished = apply_polish(
+                    polish_targets, polish_resp, prompt_lines, allowed,
+                    min_target_duration, max_target_duration + boundary_grace,
+                )
+                collected_clips = polished + collected_clips[pass_limit:]
+                if any(c.get("global_rank") for c in collected_clips):
+                    collected_clips.sort(key=lambda c: (c.get("global_rank") is None, c.get("global_rank") or 0))
+            analysis_data['clips'] = collected_clips
 
         # Reconstruct clip transcripts from enriched_transcript
         final_clips = []
@@ -2294,6 +2721,7 @@ async def analyze_video(request: AnalyzeRequest):
             # Ensure hashtags are always lowercase
             caption_sug = lowercase_hashtags_in_string(raw_clip.get('caption_suggestion', ''))
             hashtag_sug = lowercase_hashtags_in_string(raw_clip.get('hashtag_suggestion', ''))
+            caption_sug, hashtag_sug = apply_campaign_to_texts(caption_sug, hashtag_sug, campaign_ctx)
             
             final_clips.append(ViralClip(
                 title=sanitize_first_person_title(raw_clip.get('title', ''), channel, lang=lang_code),
@@ -2305,7 +2733,13 @@ async def analyze_video(request: AnalyzeRequest):
                 transcript=" ".join(clip_lines),
                 title_suggestion=sanitize_first_person_title(raw_clip.get('title_suggestion', ''), channel, lang=lang_code),
                 caption_suggestion=caption_sug,
-                hashtag_suggestion=hashtag_sug
+                hashtag_suggestion=hashtag_sug,
+                hook_type=normalize_clip_label(raw_clip.get('hook_type'), HOOK_TYPES),
+                clip_format=normalize_clip_label(raw_clip.get('clip_format'), CLIP_FORMATS),
+                segments=normalize_clip_segments(raw_clip.get('segments'), start, end),
+                quality_flags=list(raw_clip.get('quality_flags') or []),
+                global_rank=raw_clip.get('global_rank'),
+                polished=bool(raw_clip.get('polished')),
             ))
 
         # Enforce max constraint of ~200 clips for auto clip count

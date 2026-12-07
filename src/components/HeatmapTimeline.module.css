@@ -60,7 +60,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
   z-index: 10;
 }
 
@@ -98,12 +98,12 @@
   height: 8px;
   border-radius: var(--radius-full);
   background: var(--primary);
-  box-shadow: 0 0 6px var(--primary-glow);
+  box-shadow: none;
 }
 
 .boxClip {
   width: 8px;
   height: 8px;
   border: 1px dashed var(--secondary);
-  background: rgba(255, 0, 255, 0.12);
+  background: rgba(var(--primary-rgb), 0.12);
 }

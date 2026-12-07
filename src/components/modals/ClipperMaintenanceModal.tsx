@@ -20,9 +20,9 @@ export const ClipperMaintenanceModal: React.FC<ClipperMaintenanceModalProps> = (
         className="custom-confirm-modal-card"
         style={{
           maxWidth: '520px',
-          background: '#0a0910',
+          background: 'var(--bg-input)',
           border: '1.5px solid #d946ef',
-          boxShadow: '0 0 35px rgba(217, 70, 239, 0.35)',
+          boxShadow: 'none',
           textAlign: 'left',
         }}
       >
@@ -43,7 +43,7 @@ export const ClipperMaintenanceModal: React.FC<ClipperMaintenanceModalProps> = (
                 fontFamily: 'var(--font-mono)',
                 fontWeight: 800,
                 fontSize: '0.9rem',
-                color: '#fff',
+                color: 'var(--text-primary)',
                 letterSpacing: '0.04em',
               }}
             >
@@ -66,7 +66,7 @@ export const ClipperMaintenanceModal: React.FC<ClipperMaintenanceModalProps> = (
           </button>
         </div>
 
-        <p style={{ color: '#cbd5e1', fontSize: '0.86rem', lineHeight: 1.6, marginBottom: '1rem' }}>
+        <p style={{ color: 'var(--text-primary)', fontSize: '0.86rem', lineHeight: 1.6, marginBottom: '1rem' }}>
           Fitur Auto Clipper saat ini sedang dalam proses perbaikan dan pemeliharaan sistem. silahkan gunakan versi lokal untuk mengakses fitur ini.
         </p>
 
@@ -100,7 +100,7 @@ export const ClipperMaintenanceModal: React.FC<ClipperMaintenanceModalProps> = (
               fontWeight: 700,
             }}
           >
-            [ Mengerti, Buka Tab 02 ]
+            Mengerti, buka tab 02
           </button>
         </div>
       </div>

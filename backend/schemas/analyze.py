@@ -1,4 +1,4 @@
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 from pydantic import BaseModel, Field
 
 class ViralClip(BaseModel):
@@ -12,6 +12,12 @@ class ViralClip(BaseModel):
     title_suggestion: str = Field(default="", description="Catchy alternative title suggestion. MUST NEVER use first-person pronouns ('I', 'me', 'my'). Attribute to speaker or objective topic.")
     caption_suggestion: str = Field(default="", description="Engaging social media caption suggestion attributing quotes or insights to the speaker.")
     hashtag_suggestion: str = Field(default="", description="Relevant hashtags suggestion (e.g. #hashtag1 #hashtag2)")
+    hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
+    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight, montage.")
+    segments: List[Dict[str, float]] = Field(default_factory=list, description="Only for montage (gap) clips: 2-4 non-consecutive {start, end} ranges in absolute source seconds.")
+    quality_flags: List[str] = Field(default_factory=list, description="Boundary/quality warnings such as not_standalone, story_incomplete, intro_greeting")
+    global_rank: Optional[int] = Field(default=None, description="Position chosen by the whole-video ranking pass (1 = best); None when the pass did not run")
+    polished: bool = Field(default=False, description="True when the boundary-polish pass moved the clip's first or last line")
 
 class ViralClipGemini(BaseModel):
     title: str = Field(description="Catchy clip title, max 8 words, in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English is English, Indonesian is Indonesian, Spanish is Spanish). NEVER use first-person pronouns ('I', 'me', 'my', 'myself', 'aku', 'saya'). Attribute to the person speaking by name, host/guest title, or use third-person objective framing so it does not look like the user's opinion.")
@@ -23,21 +29,45 @@ class ViralClipGemini(BaseModel):
     title_suggestion: str = Field(default="", description="Catchy alternative title suggestion in the EXACT SAME LANGUAGE as the video transcript (DO NOT translate). STRICT RULE: NEVER use first-person ('I', 'me', 'my', 'saya', 'aku'). Attribute to the speaker/host/guest by name or topic.")
     caption_suggestion: str = Field(default="", description="Engaging social media caption suggestion written in the EXACT SAME LANGUAGE as the video transcript (DO NOT translate to any other language), attributing insights or story to the speaker.")
     hashtag_suggestion: str = Field(default="", description="Relevant hashtags suggestion in the SAME LANGUAGE as the video transcript (e.g. #hashtag1 #hashtag2)")
+    hook_type: str = Field(default="", description="Hook type used in the first ~2 seconds of the clip. One of: outcome_first, expert_explainer, contrarian, specific_number, imperative, other.")
+    clip_format: str = Field(default="", description="Clip format. One of: hot_take, reaction_moment, micro_lesson, story_moment, highlight, montage.")
+    segments: List[Dict[str, float]] = Field(default_factory=list, description="Only for montage (gap) clips: 2-4 non-consecutive {start, end} ranges in absolute source seconds.")
+    start_line: int = Field(default=-1, description="Number (#N) of the transcript line where the clip opens on its hook")
+    end_line: int = Field(default=-1, description="Number (#N) of the transcript line where the clip's payoff finishes (>= start_line)")
+    standalone: bool = Field(default=True, description="false if a stranger needs earlier parts of the video to understand the clip")
+    story_complete: bool = Field(default=True, description="false if the clip stops before its explanation, answer, or punchline finishes")
+    hook_opening: str = Field(default="", description="Short reason the first 3 seconds hook a scrolling viewer")
+    payoff_closing: str = Field(default="", description="Short description of how the clip lands or resolves")
 
 class VideoAnalysis(BaseModel):
     summary: str = Field(description="1-2 sentence video summary in the EXACT SAME LANGUAGE as the video transcript (STRICT ZERO-TRANSLATION RULE: English stays English, Indonesian stays Indonesian, Spanish stays Spanish), followed by 2-4 relevant hashtags")
     clips: List[ViralClipGemini] = Field(description="List of viral clip candidates, sorted by virality_score desc")
 
+class CampaignContext(BaseModel):
+    """Rules of a paid clipping campaign (e.g. a Clippo brief). All fields optional."""
+    name: Optional[str] = Field(None, max_length=120)
+    brief: Optional[str] = Field(None, max_length=3000, description="Free-text brief; used as content guidance for the AI analyzer")
+    min_duration: Optional[float] = Field(None, ge=0, le=600)
+    max_duration: Optional[float] = Field(None, ge=0, le=600)
+    hashtags: List[str] = Field(default_factory=list)
+    tag_accounts: List[str] = Field(default_factory=list)
+    competitors: List[str] = Field(default_factory=list, max_length=30)
+    banned_phrases: List[str] = Field(default_factory=list, max_length=60)
+    hook_max_pct: Optional[float] = Field(None, ge=0, le=100)
+
+
 class AnalyzeRequest(BaseModel):
     url: str = Field(..., description="YouTube video URL")
-    duration: str = Field("30s", description="Target clip duration: '15s', '30s', '60s', or 'auto'")
+    duration: str = Field("30s", description="Target clip duration: '15s', '30s', '60s', '90s', or 'auto'")
     api_key: Optional[str] = Field(None, description="Optional custom Gemini or fallback API key provided by the user")
-    api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', or 'openai_compatible'")
+    api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', 'openai_compatible', 'ninerouter' (local 9router gateway) or 'cli' (installed agent CLI)")
     openrouter_key: Optional[str] = Field(None, description="Optional OpenRouter API key provided by the user")
     openrouter_model: Optional[str] = Field(None, description="Preferred OpenRouter model name (e.g. 'google/gemini-2.5-flash')")
     custom_base_url: Optional[str] = Field(None, description="Base URL for an OpenAI-compatible endpoint (e.g. 'http://localhost:5000/v1')")
     custom_api_key: Optional[str] = Field(None, description="Optional API key for the OpenAI-compatible endpoint")
     custom_model: Optional[str] = Field(None, description="Model name for the OpenAI-compatible endpoint (e.g. 'gpt-4o-mini')")
+    cli_tool: Optional[str] = Field(None, description="Agent CLI for api_provider='cli': 'claude', 'codex' or 'gemini'")
+    cli_model: Optional[str] = Field(None, description="Optional model override passed to the agent CLI")
     model: Optional[str] = Field("gemini-2.0-flash", description="Preferred model name")
     custom_prompt: Optional[str] = Field(None, description="Optional custom focus prompt for clips search")
     range_start: Optional[float] = Field(None, description="Search range start in seconds")
@@ -48,11 +78,17 @@ class AnalyzeRequest(BaseModel):
     proxy: Optional[str] = Field(None, description="Optional custom proxy URL")
     cookies: Optional[str] = Field(None, description="Optional user YouTube cookies from browser LocalStorage")
     transcript_language: Optional[str] = Field("id", description="Target transcript language for YouTube auto transcripts: 'id' or 'en'")
+    ai_transcribe: Optional[bool] = Field(False, description="Transcribe YouTube audio with Whisper instead of using YouTube subtitles (better for Indonesian)")
+    campaign: Optional[CampaignContext] = Field(None, description="Optional campaign rules (duration range, mandatory hashtags / tags, brief)")
 
 class CustomModelTestRequest(BaseModel):
     base_url: str = Field(..., description="Base URL of the OpenAI-compatible endpoint (e.g. 'http://localhost:5000/v1')")
     model: str = Field(..., description="Model ID to ping (e.g. 'gpt-4o-mini')")
     api_key: Optional[str] = Field(None, description="Optional API key for the OpenAI-compatible endpoint")
+
+class CliToolTestRequest(BaseModel):
+    tool: str = Field(..., description="'claude', 'codex' or 'gemini'")
+    model: Optional[str] = Field(None, description="Optional model override")
 
 class HeatmapPoint(BaseModel):
     start_time: float

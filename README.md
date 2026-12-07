@@ -48,7 +48,7 @@ Make sure you have the following installed:
 Open your terminal and clone the repository:
 
 ```bash
-git clone https://github.com/galihjuansaputra/cheat-clip-pro.git
+git clone <your-repository-url> cheat-clip-pro
 cd cheat-clip-pro
 ```
 

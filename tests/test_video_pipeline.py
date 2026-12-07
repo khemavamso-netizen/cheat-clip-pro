@@ -105,7 +105,7 @@ class TestVideoPipeline(unittest.TestCase):
         }
         ```
         '''
-        res = parse_lenient_json_analysis(messy_json, channel="Galih", lang_code="id")
+        res = parse_lenient_json_analysis(messy_json, channel="Host", lang_code="id")
         self.assertIsNotNone(res)
         self.assertEqual(res["summary"], "Analisis gameplay seru")
         self.assertEqual(len(res["clips"]), 1)

@@ -3,6 +3,15 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from backend.video_engine import FONTS_DIR, get_ffmpeg_safe_font_path
+from backend.video.multi_layouts import (
+    FACECAM_PRESETS,
+    LAYOUT_DEFAULT_POSITIONS,
+    MULTI_SPEAKER_PRESETS,
+    SCREEN_BUBBLE_PRESET,
+    build_multi_speaker_graph,
+    build_screen_bubble_graph,
+    normalize_aspect_for_preset,
+)
 
 
 def build_ffmpeg_filtergraph(
@@ -15,22 +24,42 @@ def build_ffmpeg_filtergraph(
     ass_subtitles_path: Optional[str] = None,
     face_box: Optional[Dict[str, Any]] = None,
     title_y_percent: Optional[float] = None,
-    crop_x_percent: Optional[float] = None
+    crop_x_percent: Optional[float] = None,
+    input_label: str = "[0:v]",
+    zoom_filter: Optional[str] = None
 ) -> Tuple[str, str]:
     """
     Constructs the FFmpeg -filter_complex chain with proper aspect ratio center-cropping.
     Canvas is always 1080x1920 (9:16).
     """
     filters = []
-    aspect_ratio = (aspect_ratio or "9:16").strip().lower()
+    aspect_ratio = normalize_aspect_for_preset(aspect_ratio, streamer_preset).strip().lower()
     # Guarantee video presentation timestamp strictly begins at 0.000 to eliminate initial subtitle offset / delay
-    filters.append("[0:v]setpts=PTS-STARTPTS[v_pts]")
+    filters.append(f"{input_label}setpts=PTS-STARTPTS[v_pts]")
 
     face_cx = float(face_box.get("cx", face_center_ratio)) if face_box else face_center_ratio
-    face_cy = float(face_box.get("cy", 0.78 if streamer_preset in ["split_top_cam", "pip_corner"] else 0.35)) if face_box else 0.35
+    face_cy = float(face_box.get("cy", 0.78 if streamer_preset in FACECAM_PRESETS else 0.35)) if face_box else 0.35
 
     # 1. Base Layout & Scaling
-    if streamer_preset == "split_top_cam":
+    if streamer_preset == "gameplay_speakers" and face_box and face_box.get("gameplay"):
+        from backend.video.gameplay_layout import build_gameplay_graph
+        gp = face_box["gameplay"]
+        filters.append(build_gameplay_graph(gp["cams"], gp.get("rings") or [], bool(gp.get("top", True))))
+        current_v = "[layout_base]"
+
+    elif streamer_preset in MULTI_SPEAKER_PRESETS and not (
+            streamer_preset in ("two_speaker", "three_speaker", "four_speaker") and face_box and face_box.get("shots")
+            and crop_x_percent is None):
+        # Podcast / interview layouts: fixed column / quadrant geometry, always full-bleed 9:16
+        filters.append(build_multi_speaker_graph(streamer_preset))
+        current_v = "[layout_base]"
+
+    elif streamer_preset == SCREEN_BUBBLE_PRESET:
+        # Screen content on top, speaker in a circular bubble below
+        filters.append(build_screen_bubble_graph(background_style, face_box, face_center_ratio))
+        current_v = "[layout_base]"
+
+    elif streamer_preset == "split_top_cam":
         if aspect_ratio == "16:9":
             # 16:9 split: top cam 1080x608 (16:9) tightly cropped around face, bottom feed 1080x608 (16:9)
             cam_h = "min(ih, max(240, ih*0.38))"
@@ -209,6 +238,54 @@ def build_ffmpeg_filtergraph(
 
         current_v = "[layout_base]"
 
+    elif aspect_ratio == "9:16" and crop_x_percent is None and face_box and face_box.get("shots"):
+        # Full Bleed 9:16, re-centred on the speaker in every shot (crop x is evaluated per frame).
+        # Shots showing several people can be stacked tiles (auto split-screen, "2/3 speakers" layouts).
+        from backend.video.shot_framing import (GRID_CROP_H, GRID_INSET, TILE_ASPECT, TILE_CROP_H, grid_stack,
+                                                piecewise_crop_ratio_expr, tile_crop_exprs, tiles_enable_expr)
+        shots = face_box["shots"]
+        cx_expr = piecewise_crop_ratio_expr(shots, lambda cx: max(0.05, min(0.95, float(cx))))
+        full_crop = f"crop=ih*9/16:ih:'max(0,min(iw-ow,iw*({cx_expr})-ow/2))':0,scale=1080:1920:flags=lanczos"
+        stacks = [(k, tiles_enable_expr(shots, k)) for k in (2, 3, 4)]
+        stacks = [(k, en) for k, en in stacks if en]
+        if not stacks:
+            filters.append(f"[v_pts]{full_crop}[layout_base]")
+        else:
+            n_split = 1 + sum(k for k, _ in stacks)
+            labels = ["sv_full_raw"] + [f"sv_{k}_{i}_raw" for k, _ in stacks for i in range(k)]
+            chain = [f"[v_pts]split={n_split}" + "".join(f"[{l}]" for l in labels), f"[sv_full_raw]{full_crop}[sv_l0]"]
+            cur = "sv_l0"
+            for k, enable in stacks:
+                grid = k == 4                      # 4 people: 2x2 grid of 540x960 tiles
+                cells = grid and grid_stack(shots)  # video-call grid source: never crop across a cell border
+                tile_w, tile_h = (540, 960) if grid else (1080, 1920 // k)
+                h = f"ih*{GRID_CROP_H if cells else TILE_CROP_H[k]}"
+                w = f"{h}*{TILE_ASPECT[k]:.5f}"
+                for i in range(k):
+                    x_r, y_r = tile_crop_exprs(shots, k, i)
+                    if cells:
+                        cell_x = f"iw*(0.5*gte({x_r},0.5)+{GRID_INSET})"
+                        crop = (f"crop='min(iw*{0.5 - 2 * GRID_INSET:.3f},{w})':{h}:"
+                                f"'max({cell_x},min({cell_x}+iw*{0.5 - 2 * GRID_INSET:.3f}-ow,iw*({x_r})-ow/2))':"
+                                f"'ih*(0.5*gte({y_r},0.5)+{GRID_INSET})'")
+                    else:
+                        crop = (f"crop='min(iw,{w})':{h}:'max(0,min(iw-ow,iw*({x_r})-ow/2))':"
+                                f"'max(0,min(ih-oh,ih*({y_r})-oh*0.38))'")
+                    chain.append(f"[sv_{k}_{i}_raw]{crop},scale={tile_w}:{tile_h}:flags=lanczos,setsar=1[sv_{k}_{i}]")
+                if grid:
+                    seps = (",drawbox=x=537:y=0:w=6:h=1920:color=black@0.85:t=fill"
+                            ",drawbox=x=0:y=957:w=1080:h=6:color=black@0.85:t=fill")
+                    chain.append("".join(f"[sv_{k}_{i}]" for i in range(k))
+                                 + f"xstack=inputs=4:layout=0_0|540_0|0_960|540_960{seps}[sv_stack{k}]")
+                else:
+                    seps = "".join(f",drawbox=x=0:y={tile_h * j - 3}:w=1080:h=6:color=black@0.85:t=fill" for j in range(1, k))
+                    chain.append("".join(f"[sv_{k}_{i}]" for i in range(k)) + f"vstack=inputs={k}{seps}[sv_stack{k}]")
+                chain.append(f"[{cur}][sv_stack{k}]overlay=0:0:enable='{enable}'[sv_l{k}]")
+                cur = f"sv_l{k}"
+            chain[-1] = chain[-1].rsplit("[", 1)[0] + "[layout_base]"
+            filters.append(";".join(chain))
+        current_v = "[layout_base]"
+
     elif aspect_ratio == "9:16":
         # Full Bleed 9:16 with Face Tracking / Manual horizontal crop offset
         if crop_x_percent is not None:
@@ -296,6 +373,11 @@ def build_ffmpeg_filtergraph(
             )
         current_v = "[layout_base]"
 
+    # 1b. Optional punch-in zoom (applied to the finished layout, before titles / subtitles are burned in)
+    if zoom_filter:
+        filters.append(f"{current_v}{zoom_filter}[v_zoomed]")
+        current_v = "[v_zoomed]"
+
     # 2. Subtitles & Title Burning via libass (.ass)
     # (If ass_subtitles_path is provided, it contains BOTH the title and subtitles rendered with exact matching fonts)
     if ass_subtitles_path and os.path.exists(ass_subtitles_path):
@@ -323,6 +405,8 @@ def build_ffmpeg_filtergraph(
         if title_y_percent is not None:
             canvas_h = 1080 if aspect_ratio == "16:9_landscape" else 1920
             y_pos = int(round(canvas_h * (float(title_y_percent) / 100.0)))
+        elif streamer_preset in LAYOUT_DEFAULT_POSITIONS:
+            y_pos = int(round(1920 * LAYOUT_DEFAULT_POSITIONS[streamer_preset]["title_y"] / 100.0))
         elif streamer_preset == "split_top_cam":
             y_pos = int(round(1920 * 0.045))
         else:
