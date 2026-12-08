@@ -20,7 +20,7 @@ if exist "%~dp0venv\Scripts" (
 where git >nul 2>&1
 if %errorlevel% equ 0 (
     echo [1/3] Pulling latest code from Git...
-    git pull origin master
+    git pull --ff-only
 ) else (
     echo [!] Git not in PATH, skipping git pull...
 )

@@ -25,7 +25,7 @@ fi
 # Run Git Pull
 if command -v git &> /dev/null; then
     echo "[1/3] Pulling latest code from Git..."
-    git pull origin master || echo "[!] Git pull failed or has local conflicts."
+    git pull --ff-only || echo "[!] Git pull failed (no tracked remote, or local changes/conflicts)."
 else
     echo "[!] Git not in PATH, skipping git pull..."
 fi
