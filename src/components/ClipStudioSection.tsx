@@ -308,6 +308,7 @@ export interface StudioPreferences {
   hookIntroSeconds?: number;
   coldOpen?: boolean;
   coldOpenSeconds?: number;
+  extraAspectRatios?: AspectRatioOption[];
   smartTrim?: boolean;
   autoSplit?: boolean;
   smartSplit?: boolean;
@@ -433,6 +434,7 @@ export const DEFAULT_STUDIO_PREFS: Required<StudioPreferences> = {
   hookIntroSeconds: 2.5,
   coldOpen: false,
   coldOpenSeconds: 2.5,
+  extraAspectRatios: [],
   smartTrim: true,
   autoSplit: true,
   smartSplit: false,
@@ -646,6 +648,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
   const [hookIntroSeconds, setHookIntroSeconds] = useState<number>(() => getSavedStudioPreferences().hookIntroSeconds ?? DEFAULT_STUDIO_PREFS.hookIntroSeconds);
   const [coldOpen, setColdOpen] = useState<boolean>(() => getSavedStudioPreferences().coldOpen ?? DEFAULT_STUDIO_PREFS.coldOpen);
   const [coldOpenSeconds, setColdOpenSeconds] = useState<number>(() => getSavedStudioPreferences().coldOpenSeconds ?? DEFAULT_STUDIO_PREFS.coldOpenSeconds);
+  const [extraAspectRatios, setExtraAspectRatios] = useState<AspectRatioOption[]>(() => getSavedStudioPreferences().extraAspectRatios ?? DEFAULT_STUDIO_PREFS.extraAspectRatios ?? []);
   const [smartTrim, setSmartTrim] = useState<boolean>(() => getSavedStudioPreferences().smartTrim ?? DEFAULT_STUDIO_PREFS.smartTrim);
   const [autoSplit, setAutoSplit] = useState<boolean>(() => getSavedStudioPreferences().autoSplit ?? DEFAULT_STUDIO_PREFS.autoSplit ?? true);
   const [smartSplit, setSmartSplit] = useState<boolean>(() => getSavedStudioPreferences().smartSplit ?? DEFAULT_STUDIO_PREFS.smartSplit ?? false);
@@ -2255,6 +2258,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hookIntroSeconds,
       coldOpen,
       coldOpenSeconds,
+      extraAspectRatios,
       smartTrim,
       autoSplit,
       smartSplit,
@@ -2352,6 +2356,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     hookIntroSeconds,
     coldOpen,
     coldOpenSeconds,
+    extraAspectRatios,
     smartTrim,
     autoSplit,
     smartSplit,
@@ -2442,6 +2447,7 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
     setHookIntroSeconds(DEFAULT_STUDIO_PREFS.hookIntroSeconds);
     setColdOpen(DEFAULT_STUDIO_PREFS.coldOpen);
     setColdOpenSeconds(DEFAULT_STUDIO_PREFS.coldOpenSeconds);
+    setExtraAspectRatios([]);
     setSmartTrim(DEFAULT_STUDIO_PREFS.smartTrim);
     setAutoSplit(DEFAULT_STUDIO_PREFS.autoSplit ?? true);
     setSmartSplit(DEFAULT_STUDIO_PREFS.smartSplit ?? false);
@@ -2604,6 +2610,10 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
       hookIntroSeconds,
       coldOpen,
       coldOpenSeconds,
+      // extra ratios only for separate clips on layouts that follow the ratio selector
+      extraAspectRatios: launchMode === 'separate' && !isNewLayout(streamerPreset)
+        ? extraAspectRatios.filter(r => r !== aspectRatio)
+        : [],
       smartTrim,
       autoSplit,
       smartSplit,
@@ -2948,6 +2958,29 @@ export const ClipStudioSection: React.FC<ClipStudioSectionProps> = ({
                 <span className="aspect-sub">{t.studio.ratio169LandscapeSub || 'True 1920×1080'}</span>
               </button>
             </div>
+
+            {!isNewLayout(streamerPreset) && (
+              <div className="studio-sub-toggle" style={{ marginTop: '0.75rem' }}>
+                <span className="sub-toggle-label" title={t.studio.extraRatiosHint}>{t.studio.extraRatios}</span>
+                <div className="toggle-pill-group" style={{ flexWrap: 'wrap' }}>
+                  {(['9:16', '1:1', '4:3', '16:9', '16:9_landscape'] as AspectRatioOption[])
+                    .filter(r => r !== aspectRatio)
+                    .map(r => {
+                      const on = extraAspectRatios.includes(r);
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          className={`pill-btn ${on ? 'active' : ''}`}
+                          onClick={() => setExtraAspectRatios(prev => on ? prev.filter(x => x !== r) : [...prev.filter(x => x !== aspectRatio), r].slice(-3))}
+                        >
+                          {r === '16:9_landscape' ? (t.studio.ratio169Landscape || '16:9 Landscape') : r}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
 
             {/* Background Style when bars are active */}
             {aspectRatio !== '9:16' && aspectRatio !== '16:9_landscape' && (

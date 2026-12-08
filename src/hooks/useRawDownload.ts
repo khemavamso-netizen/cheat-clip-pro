@@ -57,10 +57,10 @@ export function useRawDownload({
     error?: string;
   }>>({});
 
-  const handleDownloadRawVideo = useCallback(async (forceProceed?: boolean | React.MouseEvent) => {
+  const startRawDownload = useCallback(async (audioOnly: boolean, forceProceed?: boolean | React.MouseEvent) => {
     if (!result || !result.video_id) return;
 
-    if (sourceMode === 'upload' && uploadedVideoFile) {
+    if (!audioOnly && sourceMode === 'upload' && uploadedVideoFile) {
       triggerBrowserDownload(uploadedVideoFile, uploadedVideoFile.name);
       setToastMessage(`${t.rawDownload.completedToast} (${uploadedVideoFile.name})`);
       return;
@@ -76,7 +76,7 @@ export function useRawDownload({
           actionType: 'download',
           onProceed: () => {
             setCookieWarningState(prev => ({ ...prev, isOpen: false }));
-            handleDownloadRawVideo(true);
+            startRawDownload(audioOnly, true);
           }
         });
         return;
@@ -106,6 +106,7 @@ export function useRawDownload({
           video_id: result.video_id,
           title: result.title,
           cookies: userCookies || undefined,
+          audio_format: audioOnly ? 'mp3' : undefined,
         })
       });
       const startData = await res.json();
@@ -152,7 +153,7 @@ export function useRawDownload({
               setToastMessage(t.rawDownload.completedToast);
               const a = document.createElement("a");
               a.href = statusData.download_url || `/api/download-rendered/${statusData.filename}`;
-              a.download = statusData.filename || `${result.title || result.video_id} (Full Video).mp4`;
+              a.download = statusData.filename || `${result.title || result.video_id} ${audioOnly ? '(Audio).mp3' : '(Full Video).mp4'}`;
               document.body.appendChild(a);
               a.click();
               a.remove();
@@ -184,6 +185,15 @@ export function useRawDownload({
       setRawDownloadProgress(null);
     }
   }, [isCurrentVideoYouTube, result, setCookieWarningState, setError, setToastMessage, sourceMode, t, uploadedVideoFile, url]);
+
+  const handleDownloadRawVideo = useCallback(
+    (forceProceed?: boolean | React.MouseEvent) => startRawDownload(false, forceProceed),
+    [startRawDownload],
+  );
+  const handleDownloadRawAudio = useCallback(
+    (forceProceed?: boolean | React.MouseEvent) => startRawDownload(true, forceProceed),
+    [startRawDownload],
+  );
 
   const handleCancelRawDownload = useCallback(async (jobId: string) => {
     try {
@@ -391,6 +401,7 @@ export function useRawDownload({
     clipDownloadStates,
     setClipDownloadStates,
     handleDownloadRawVideo,
+    handleDownloadRawAudio,
     handleCancelRawDownload,
     handleDownloadRawClip,
     handleCancelRawClipDownload,

@@ -34,6 +34,9 @@ from backend.services.render_service import (
     is_batch_cancelled,
     process_batch_rendering,
     process_batch_retry,
+    remember_batch_request,
+    expand_ratio_variants,
+    restore_batch_request,
     save_render_batches,
 )
 
@@ -57,6 +60,9 @@ async def start_batch_render(request: RenderBatchRequest, background_tasks: Back
     is_merged = bool(request.settings and getattr(request.settings, "render_mode", "separate") == "merged")
     pfx = (request.settings.title_prefix or "") if request.settings else ""
     sfx = (request.settings.title_suffix or "") if request.settings else ""
+
+    if not is_merged:
+        request.clips = expand_ratio_variants(request.clips, request.settings)
 
     clips_status = []
     if is_merged:
@@ -90,6 +96,8 @@ async def start_batch_render(request: RenderBatchRequest, background_tasks: Back
         for idx, c in enumerate(request.clips):
             base_t = (c.get("custom_title") or c.get("title_suggestion") or c.get("title") or f"Clip {idx+1}").strip()
             full_t = f"{pfx}{base_t}{sfx}".strip() if (pfx or sfx) else base_t
+            if c.get("aspect_ratio"):
+                full_t = f"{full_t} ({str(c['aspect_ratio']).replace('_landscape', ' landscape')})"
             clips_status.append({
                 "clip_index": idx,
                 "title": full_t,
@@ -108,7 +116,7 @@ async def start_batch_render(request: RenderBatchRequest, background_tasks: Back
             "source_folder": source_folder_name(request.source_title, request.video_id),
         }
 
-    BATCH_REQUESTS[batch_id] = request
+    remember_batch_request(batch_id, request)
     save_render_batches()
 
     background_tasks.add_task(process_batch_rendering, batch_id, request)
@@ -146,7 +154,7 @@ async def retry_batch_rendering(
     if batch_id not in RENDER_BATCHES:
         raise HTTPException(status_code=404, detail="Batch not found")
     batch = RENDER_BATCHES[batch_id]
-    if batch_id not in BATCH_REQUESTS:
+    if restore_batch_request(batch_id) is None:
         raise HTTPException(status_code=400, detail="Batch configuration expired. Please start a new render.")
 
     CANCELLED_BATCH_IDS.discard(batch_id)
@@ -251,11 +259,13 @@ def download_rendered_file(
         raise HTTPException(status_code=404, detail="Rendered clip not found")
 
     # If title provided, sanitize and use as download filename
+    ext = ".mp3" if safe_name.lower().endswith(".mp3") else ".mp4"
+    media_type = "audio/mpeg" if ext == ".mp3" else "video/mp4"
     dl_filename = safe_name
     if title and title.strip():
         clean_title = re.sub(r'[\\/*?:"<>|\r\n]', "", title.strip())
         if clean_title:
-            dl_filename = f"{clean_title}.mp4" if not clean_title.lower().endswith(".mp4") else clean_title
+            dl_filename = f"{clean_title}{ext}" if not clean_title.lower().endswith(ext) else clean_title
     dl_filename = _sanitize_header_filename(dl_filename)
 
     range_header = request.headers.get("range") if request else None
@@ -264,9 +274,9 @@ def download_rendered_file(
             "Content-Disposition": f'inline; filename="{dl_filename}"',
             "Accept-Ranges": "bytes"
         }
-        return FileResponse(file_path, media_type="video/mp4", headers=headers)
+        return FileResponse(file_path, media_type=media_type, headers=headers)
 
-    return FileResponse(file_path, media_type="video/mp4", filename=dl_filename)
+    return FileResponse(file_path, media_type=media_type, filename=dl_filename)
 
 
 @router.get("/api/download-batch-zip/{batch_id}")

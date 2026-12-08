@@ -56,6 +56,8 @@ cd cheat-clip-pro
 
 ### Step 3: Install Dependencies
 
+**Quick way:** run `./install.sh` (macOS / Linux) or `install.bat` (Windows). It checks Python 3.10–3.12, Node.js and ffmpeg, creates `venv/`, and installs the Python and Node packages. It does not install system tools; it tells you which ones are missing. The manual steps below do the same.
+
 #### 1. Frontend Dependencies
 ```bash
 npm install

@@ -60,7 +60,7 @@ class AnalyzeRequest(BaseModel):
     url: str = Field(..., description="YouTube video URL")
     duration: str = Field("30s", description="Target clip duration: '15s', '30s', '60s', '90s', or 'auto'")
     api_key: Optional[str] = Field(None, description="Optional custom Gemini or fallback API key provided by the user")
-    api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', 'openai_compatible', 'ninerouter' (local 9router gateway) or 'cli' (installed agent CLI)")
+    api_provider: Optional[str] = Field("gemini", description="AI provider: 'gemini', 'openrouter', 'openai_compatible', 'ninerouter' (local 9router gateway), 'cli' (installed agent CLI) or 'local' (no AI: heatmap, hook and reaction scoring)")
     openrouter_key: Optional[str] = Field(None, description="Optional OpenRouter API key provided by the user")
     openrouter_model: Optional[str] = Field(None, description="Preferred OpenRouter model name (e.g. 'google/gemini-2.5-flash')")
     custom_base_url: Optional[str] = Field(None, description="Base URL for an OpenAI-compatible endpoint (e.g. 'http://localhost:5000/v1')")

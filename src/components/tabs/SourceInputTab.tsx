@@ -997,6 +997,11 @@ export const SourceInputTab: React.FC<SourceInputTabProps> = ({
                   <NineRouterPanel />
                 ) : apiProvider === 'cli' ? (
                   <CliPanel />
+                ) : apiProvider === 'local' ? (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    <p style={{ margin: 0 }}>{t.form.localEngineDesc}</p>
+                    <p style={{ margin: '0.5rem 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>{t.form.localEngineNote}</p>
+                  </div>
                 ) : apiProvider === 'gemini' ? (
                   <>
                     {/* Gemini API Key input */}

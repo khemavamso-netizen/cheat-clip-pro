@@ -236,6 +236,8 @@ export function useVideoAnalysis({
       }
     } else if (apiProvider === 'cli') {
       // Availability is checked server-side; nothing to validate here.
+    } else if (apiProvider === 'local') {
+      // The local scorer needs no key or model.
     } else {
       if (!/^https?:\/\/\S+$/i.test(customBaseUrl.trim())) {
         setError(t.errors.customBaseUrlRequired);

@@ -76,6 +76,7 @@ function serverOnlyFeatures(settings: RenderSettings): string[] {
   if (settings.selectedClips?.some(c => Array.isArray(c.segments) && c.segments.length >= 2)) out.push('montage');
   if (settings.hookIntroStyle && settings.hookIntroStyle !== 'off') out.push('hook intro');
   if (settings.coldOpen) out.push('cold open');
+  if ((settings.extraAspectRatios || []).length > 0) out.push('extra ratios');
   if (settings.selectedClips?.some(c => (c.cut_ranges || []).length > 0)) out.push('text cuts');
   if (settings.streamerPreset === 'gameplay_speakers') out.push('gameplay + speakers');
   if (settings.lyricsText || settings.censorProfanity || settings.translateCaptions) out.push('lyrics / censor / translation');
@@ -894,6 +895,7 @@ export function useBatchRender({
             hook_intro_style: settings.hookIntroStyle || 'off',
             hook_intro_seconds: settings.hookIntroSeconds ?? 2.5,
             cold_open: !!settings.coldOpen,
+            extra_aspect_ratios: settings.extraAspectRatios || [],
             cold_open_seconds: settings.coldOpenSeconds ?? 2.5,
             smart_trim: settings.smartTrim !== false,
             auto_split: settings.autoSplit !== false,

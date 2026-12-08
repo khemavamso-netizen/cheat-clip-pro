@@ -4,8 +4,15 @@ from pydantic import BaseModel, model_validator
 # Layout presets that always render on the 9:16 canvas (two/three/four speakers, screen + speaker bubble)
 FULL_BLEED_LAYOUT_PRESETS = ("two_speaker", "three_speaker", "four_speaker", "screen_bubble")
 
+# Ratios a clip can additionally be exported in (multi-ratio export)
+EXTRA_ASPECT_RATIOS = ("9:16", "1:1", "4:3", "16:9", "16:9_landscape")
+MAX_EXTRA_ASPECT_RATIOS = 3
+
+
 class RenderSettingsModel(BaseModel):
     aspect_ratio: str = "9:16"
+    # Also render every clip in these ratios (separate files next to the main one)
+    extra_aspect_ratios: List[str] = []
     background_style: str = "black"
     enable_face_tracking: bool = True
     streamer_preset: str = "none"
@@ -138,6 +145,12 @@ class RenderSettingsModel(BaseModel):
         # The new podcast / screen-bubble layouts have their own geometry and ignore the aspect-ratio selector.
         if self.streamer_preset in FULL_BLEED_LAYOUT_PRESETS:
             self.aspect_ratio = "9:16"
+            self.extra_aspect_ratios = []
+        extras: List[str] = []
+        for r in self.extra_aspect_ratios or []:
+            if r in EXTRA_ASPECT_RATIOS and r != self.aspect_ratio and r not in extras:
+                extras.append(r)
+        self.extra_aspect_ratios = extras[:MAX_EXTRA_ASPECT_RATIOS]
         return self
 
 class RenderBatchRequest(BaseModel):

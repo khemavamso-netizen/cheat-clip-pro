@@ -45,6 +45,8 @@ export const id: Translations = {
 
     // AI Engine settings
     aiSettingsTitle: "Pengaturan Mesin AI",
+    localEngineDesc: "Memilih klip tanpa model AI: retensi penonton (heatmap YouTube), pembuka yang kuat seperti pertanyaan, angka dan klaim, tawa dan reaksi, plus kata-kata di prompt fokus Anda. Gratis, offline dan instan.",
+    localEngineNote: "Judul diambil dari kalimat pembuka dan tidak ada caption atau hashtag dari AI. Paling bagus untuk video YouTube yang punya heatmap.",
     apiKeyLabel: "Gemini API Key",
     apiKeyRequired: "Wajib",
     getFreeKey: "Dapatkan API key gratis",
@@ -302,6 +304,8 @@ export const id: Translations = {
     },
     refreshPlayer: "Muat ulang pemutar",
     downloadRawVideo: "Unduh video lengkap",
+    downloadAudio: "Audio MP3",
+    downloadAudioHint: "Unduh hanya audio dari video lengkap sebagai file MP3",
     downloadingRawVideo: "Mengunduh video lengkap…",
     downloadRawClip: "Unduh klip",
     downloadingRawClip: "Memotong klip…",
@@ -623,6 +627,8 @@ export const id: Translations = {
     ratio169Sub: "Letterbox di 9:16",
     ratio169Landscape: "16:9 Landscape",
     ratio169LandscapeSub: "True 1920×1080",
+    extraRatios: "Ekspor juga sebagai",
+    extraRatiosHint: "Setiap klip dirender lagi di tiap rasio yang dipilih (maks 3), sebagai file terpisah. Hanya render server.",
     marginBackdrop: "Latar Belakang Margin:",
     blackBars: "⬛ Bilah Hitam Polos",
     blurredVideo: "Video Buram Ambien",

@@ -61,6 +61,7 @@ from backend.services.llm_providers_service import (
     ninerouter_status,
     test_cli_tool,
 )
+from backend.services.local_scorer import score_clips_locally
 from backend.services.clip_boundaries import (
     apply_boundary_guards,
     order_by_quality,
@@ -75,6 +76,7 @@ from backend.services.system_service import (
     is_update_allowed,
 )
 from backend.services.youtube_service import (
+    active_livestream_message,
     download_youtube_audio_file,
     fetch_transcript,
     fetch_video_metadata,
@@ -97,6 +99,8 @@ from backend.utils.text import (
     canonical_video_url,
 )
 
+
+LOCAL_SCORER_LABEL = "Local scorer (no AI)"
 
 # Controlled vocabularies for the two clip labels (kept in English on purpose: they are enum codes, not display text)
 HOOK_TYPES = ("outcome_first", "expert_explainer", "contrarian", "specific_number", "imperative", "other")
@@ -612,6 +616,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             api_provider = "openai_compatible"
         elif api_provider == "cli":
             provider_label = f"{CLI_TOOLS.get(cli_tool, {}).get('label', cli_tool)} CLI"
+        elif api_provider == "local":
+            provider_label = "Local scorer (no AI)"
         else:
             provider_label = "OpenAI-compatible"
         gemini_key = (request.api_key or os.environ.get("GEMINI_API_KEY") or '').strip()
@@ -640,6 +646,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             if not custom_model:
                 yield _sse({"error": "Model Name is required for an OpenAI-compatible endpoint.", "status": 400})
                 return
+        elif api_provider == "local":
+            pass  # no model, no key: clips are scored from heatmap and transcript signals
         else:
             if not gemini_key:
                 yield _sse({"error": "Gemini API Key is required. Enter it in the web interface.", "status": 400})
@@ -1217,6 +1225,10 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
                     "detail": f"Loaded metadata for \"{title[:45]}\" ({int(duration)}s)",
                     "message": f"Connected — \"{title[:45]}\" ({int(duration)}s)"
                 })
+                live_block = active_livestream_message(is_live, live_status)
+                if live_block:
+                    yield _sse({"error": live_block, "status": 400})
+                    return
             except Exception as e:
                 if is_mock:
                     title = "Mock YouTube Video"
@@ -1950,6 +1962,8 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
             requested_model = custom_model
         elif api_provider == "cli":
             pass
+        elif api_provider == "local":
+            requested_model = LOCAL_SCORER_LABEL
         elif api_provider == "openrouter":
             requested_model = (request.openrouter_model or request.model or 'google/gemini-2.5-flash').strip()
         else:
@@ -1978,7 +1992,38 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
         gemini_models_tried: List[str] = []
         ai_produced_clips = False
 
-        if api_provider == "openrouter":
+        if api_provider == "local":
+            if is_auto_clip_count:
+                lo, _, hi = auto_clip_target.partition("-")
+                local_target = (int(lo) + int(hi or lo)) // 2
+            else:
+                local_target = target_count_num or 5
+            yield _sse({
+                "step": 4, "step_progress": 50, "overall_progress": 85,
+                "stage": "Local Clip Scoring",
+                "detail": f"Scoring {len(enriched_transcript)} lines by retention, hooks and reactions (no AI)...",
+                "model": LOCAL_SCORER_LABEL,
+                "message": "Picking clips locally without an AI model...",
+            })
+            local_clips = score_clips_locally(
+                enriched_transcript,
+                target_count=local_target,
+                min_duration=min_target_duration,
+                max_duration=max_target_duration,
+                start_bound=start_bound,
+                end_bound=end_bound,
+                focus=(request.custom_prompt or "").strip() or None,
+            )
+            analysis_data = {
+                "summary": (
+                    f"[Tanpa AI] {len(local_clips)} klip dipilih dari heatmap, hook pembuka dan reaksi di transkrip."
+                    if lang_code == "id" else
+                    f"[No AI] {len(local_clips)} clips picked from the heatmap, opening hooks and reactions in the transcript."
+                ),
+                "clips": local_clips,
+            }
+            successful_model = LOCAL_SCORER_LABEL
+        elif api_provider == "openrouter":
             req_open_model = (request.openrouter_model or request.model or "google/gemini-2.5-flash").strip()
             models_to_try = get_openrouter_fallback_chain(req_open_model)
             logger.info(f"OpenRouter model chain for {req_open_model}: {models_to_try}")
@@ -2604,7 +2649,7 @@ async def analyze_video(request: AnalyzeRequest, http_request: Request):
         # ── Follow-up passes: global ranking across the whole video, then boundary polish ──
         collected_clips = analysis_data['clips']
         llm_passes_enabled = os.getenv("CHEATCLIP_LLM_PASSES", "1").strip() != "0"
-        if llm_passes_enabled and ai_produced_clips and not encountered_quota_error and len(collected_clips) >= 2:
+        if llm_passes_enabled and api_provider != "local" and ai_produced_clips and not encountered_quota_error and len(collected_clips) >= 2:
             llm_kwargs = dict(
                 provider=api_provider,
                 gemini_client=gemini_client,

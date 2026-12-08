@@ -8,7 +8,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, List, Optional, Union
+from typing import Any, Callable, List, Optional, Union
 
 # Windows Python 3.14 compatibility hotfix for unix RTLD flags used in yt-dlp plugins
 for flag in ('RTLD_LAZY', 'RTLD_NOW', 'RTLD_GLOBAL', 'RTLD_LOCAL', 'RTLD_NODELETE', 'RTLD_NOLOAD', 'RTLD_DEEPBIND'):
@@ -41,6 +41,26 @@ from backend.utils.text import (
 
 
 from backend.services.caption_parser import parse_json3
+
+def active_livestream_message(is_live: Any, live_status: Any) -> Optional[str]:
+    """Error text when a stream is live now or has not started yet; None for normal videos and finished streams.
+
+    A live or upcoming stream has no complete video to cut clips from, so the
+    analysis stops right after the metadata step instead of failing later.
+    """
+    status = str(live_status or "").strip().lower()
+    if status == "is_upcoming":
+        return (
+            "This livestream or premiere has not started yet. "
+            "Try again once it has finished and YouTube has processed the recording."
+        )
+    if is_live is True or status == "is_live":
+        return (
+            "This livestream is still in progress. "
+            "Clips can be made once the stream has ended and the recording is available."
+        )
+    return None
+
 
 def normalize_transcript(fetched_data) -> List[dict]:
     """Normalizes FetchedTranscript objects (using JSONFormatter or to_raw_data()),

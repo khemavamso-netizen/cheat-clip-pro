@@ -158,7 +158,9 @@ async def handle_download_raw_video(req: RawVideoDownloadRequest, background_tas
     out_path = str(EXPORTS_DIR / filename)
 
     clean_title = re.sub(r'[\\/*?:"<>|]', "", (req.title or "").strip())
-    download_title = f"{clean_title} (Full Video)" if clean_title else f"{safe_id} (Full Video)"
+    audio_only = (req.audio_format or "").lower() == "mp3"
+    label = "Audio" if audio_only else "Full Video"
+    download_title = f"{clean_title} ({label})" if clean_title else f"{safe_id} ({label})"
 
     raw_download_jobs[job_id] = {
         "job_id": job_id,
@@ -169,11 +171,11 @@ async def handle_download_raw_video(req: RawVideoDownloadRequest, background_tas
         "speed": "",
         "eta": "",
         "download_url": None,
-        "filename": f"{download_title}.mp4",
+        "filename": f"{download_title}{'.mp3' if audio_only else '.mp4'}",
         "error": None
     }
 
-    background_tasks.add_task(run_raw_download_job, job_id, v_url, out_path, filename, download_title, req.cookies, req.video_id)
+    background_tasks.add_task(run_raw_download_job, job_id, v_url, out_path, filename, download_title, req.cookies, req.video_id, audio_only)
     return {"job_id": job_id, "status": "starting"}
 
 

@@ -161,6 +161,76 @@ def save_render_batches():
         logger.debug(f"Failed to persist batch states: {e}")
 
 
+BATCH_REQUEST_DIR = TEMP_DIR / "render_requests"
+_IN_FLIGHT = ("pending", "downloading", "transcribing", "rendering")
+
+
+def mark_interrupted_clips(batch: Dict[str, Any]) -> int:
+    """Clips that were still queued or running when the server stopped become retryable errors."""
+    count = 0
+    for clip in batch.get("clips") or []:
+        if clip.get("status") in _IN_FLIGHT:
+            clip["status"] = "error"
+            msg = "Interrupted by a server restart. Click Retry to continue."
+            clip["error_message"] = msg
+            clip["error"] = msg
+            count += 1
+    return count
+
+
+def remember_batch_request(batch_id: str, request: RenderBatchRequest) -> None:
+    """Keep the render request in memory and on disk so Retry still works after a restart.
+
+    Cookies are never written to disk; a retry after a restart can pass them again.
+    """
+    BATCH_REQUESTS[batch_id] = request
+    try:
+        BATCH_REQUEST_DIR.mkdir(parents=True, exist_ok=True)
+        data = request.model_dump(exclude={"cookies"})
+        tmp = BATCH_REQUEST_DIR / f"{batch_id}.json.tmp"
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, BATCH_REQUEST_DIR / f"{batch_id}.json")
+    except Exception as e:
+        logger.debug(f"Failed to persist render request {batch_id}: {e}")
+
+
+def restore_batch_request(batch_id: str) -> Optional[RenderBatchRequest]:
+    """The request of a batch from before a restart, or None when it is gone (e.g. cleaned up)."""
+    if batch_id in BATCH_REQUESTS:
+        return BATCH_REQUESTS[batch_id]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", batch_id or ""):
+        return None
+    path = BATCH_REQUEST_DIR / f"{batch_id}.json"
+    try:
+        req = RenderBatchRequest.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        return None
+    BATCH_REQUESTS[batch_id] = req
+    return req
+
+
+def expand_ratio_variants(clips: List[Dict[str, Any]], settings: Optional[RenderSettingsModel]) -> List[Dict[str, Any]]:
+    """Multi-ratio export: each clip, followed by one copy per extra aspect ratio.
+
+    A copy carries its ratio in "aspect_ratio"; render_single_batch_clip renders it with that ratio.
+    """
+    extras = list(getattr(settings, "extra_aspect_ratios", None) or []) if settings else []
+    if not extras or getattr(settings, "render_mode", "separate") == "merged":
+        return list(clips)
+    out: List[Dict[str, Any]] = []
+    for clip in clips:
+        out.append(clip)
+        out.extend({**clip, "aspect_ratio": ratio} for ratio in extras)
+    return out
+
+
+def ratio_file_tag(ratio: Optional[str]) -> str:
+    """'1:1' -> '1x1', '16:9_landscape' -> '16x9land' (safe in file names)."""
+    if not ratio:
+        return ""
+    return re.sub(r"[^A-Za-z0-9x]", "", str(ratio).replace(":", "x").replace("landscape", "land"))[:10]
+
+
 def load_render_batches():
     """Loads previously saved batches on server startup."""
     if not BATCH_STATE_FILE.exists():
@@ -175,6 +245,7 @@ def load_render_batches():
                     if b_id not in RENDER_BATCHES:
                         if b_data.get("overall_status") == "running":
                             b_data["overall_status"] = "interrupted"
+                        mark_interrupted_clips(b_data)
                         RENDER_BATCHES[b_id] = b_data
     except Exception as e:
         logger.debug(f"Failed to load batch states: {e}")
@@ -196,6 +267,11 @@ async def render_single_batch_clip(
     batch = RENDER_BATCHES.get(batch_id)
     if not batch:
         return
+
+    # Multi-ratio export: this copy of the clip renders in its own aspect ratio
+    clip_ratio = clip.get("aspect_ratio")
+    if clip_ratio and settings is not None and clip_ratio != settings.aspect_ratio:
+        settings = settings.model_copy(update={"aspect_ratio": clip_ratio})
 
     clip_status = batch["clips"][idx]
     if is_batch_cancelled(batch_id):
@@ -881,7 +957,8 @@ async def render_single_batch_clip(
         clip_status["step_detail"] = "Memproses filtergraph 9:16 & encoding hardware..."
 
         variant = re.sub(r"[^A-Za-z0-9]", "", str(clip.get("variant") or ""))[:4]
-        out_filename = f"clip_{idx+1}{('_' + variant) if variant else ''}_{batch_id}.mp4"
+        ratio_tag = ratio_file_tag(clip.get("aspect_ratio"))
+        out_filename = f"clip_{idx+1}{('_' + variant) if variant else ''}{('_' + ratio_tag) if ratio_tag else ''}_{batch_id}.mp4"
         # Brand preset (account look): restyle captions / cards and add the account wordmark
         brand_acc = None
         if getattr(settings, "brand_account", None):

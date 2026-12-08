@@ -22,7 +22,8 @@ import {
   X,
   Trash2,
   Scissors,
-  Layers
+  Layers,
+  Music
 } from 'lucide-react';
 import { HeatmapTimeline } from '../HeatmapTimeline';
 import { useLanguage } from '../../locales';
@@ -69,6 +70,7 @@ export interface RecommendedClipsTabProps {
   handleSeek: (seconds: number) => void;
   handleRefreshPlayer: () => void;
   handleDownloadRawVideo: (forceProceed?: boolean | React.MouseEvent) => void;
+  handleDownloadRawAudio: (forceProceed?: boolean | React.MouseEvent) => void;
   handleCancelRawDownload: (jobId: string) => void;
   isDownloadingRaw: boolean;
   rawDownloadProgress: any;
@@ -153,6 +155,7 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
   handleSeek,
   handleRefreshPlayer,
   handleDownloadRawVideo,
+  handleDownloadRawAudio,
   handleCancelRawDownload,
   isDownloadingRaw,
   rawDownloadProgress,
@@ -1128,6 +1131,33 @@ export const RecommendedClipsTab: React.FC<RecommendedClipsTabProps> = ({
                               <span>{t.results.downloadRawVideo}</span>
                             </>
                           )}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="form-input"
+                          onClick={handleDownloadRawAudio}
+                          disabled={isDownloadingRaw}
+                          title={t.results.downloadAudioHint}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.45rem',
+                            fontSize: '0.78rem',
+                            padding: '0.55rem 1rem',
+                            borderRadius: 'var(--radius)',
+                            cursor: isDownloadingRaw ? 'wait' : 'pointer',
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-color)',
+                            color: 'var(--text-primary)',
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em',
+                            fontWeight: 600
+                          }}
+                        >
+                          <Music size={13} />
+                          <span>{t.results.downloadAudio}</span>
                         </button>
                       </div>
 

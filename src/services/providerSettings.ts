@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
 /** All AI engines the analyzer can use. */
-export type AiProvider = 'gemini' | 'openrouter' | 'openai_compatible' | 'ninerouter' | 'cli';
+export type AiProvider = 'gemini' | 'openrouter' | 'openai_compatible' | 'ninerouter' | 'cli' | 'local';
 
-export const AI_PROVIDERS: AiProvider[] = ['ninerouter', 'cli', 'gemini', 'openrouter', 'openai_compatible'];
+export const AI_PROVIDERS: AiProvider[] = ['ninerouter', 'cli', 'gemini', 'openrouter', 'openai_compatible', 'local'];
 
 export function isAiProvider(value: unknown): value is AiProvider {
   return typeof value === 'string' && (AI_PROVIDERS as string[]).includes(value);
@@ -87,6 +87,7 @@ export function extraProviderPayload(provider: AiProvider) {
 export function extraProviderModelLabel(provider: AiProvider): string | null {
   if (provider === 'ninerouter') return `9router:${state.ninerouterModel}`;
   if (provider === 'cli') return `${state.cliTool}:${state.cliModel || 'default'}`;
+  if (provider === 'local') return 'local-scorer';
   return null;
 }
 
@@ -96,6 +97,7 @@ const ENGINE_LABELS: Record<AiProvider, string> = {
   gemini: 'Gemini API',
   openrouter: 'OpenRouter',
   openai_compatible: 'Custom',
+  local: 'Tanpa AI',
 };
 
 export function providerEngineLabel(p: AiProvider): string {

@@ -6,6 +6,7 @@ class RawVideoDownloadRequest(BaseModel):
     video_id: str
     title: Optional[str] = None
     cookies: Optional[str] = None
+    audio_format: Optional[str] = None  # "mp3": deliver only the audio track
 
 class PrepareSourceRequest(BaseModel):
     video_url: Optional[str] = None

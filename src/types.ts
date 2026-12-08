@@ -195,6 +195,8 @@ export interface RenderSettings {
   hookIntroSeconds?: number;
   coldOpen?: boolean;
   coldOpenSeconds?: number;
+  /** Multi-ratio export: also render every clip in these ratios (server renderer). */
+  extraAspectRatios?: AspectRatioOption[];
   /** Tidy clip edges (first/last complete word, no shot flash); server renderer, default on. */
   smartTrim?: boolean;
   autoSplit?: boolean;

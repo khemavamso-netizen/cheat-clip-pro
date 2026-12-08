@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, Cpu, KeyRound, Network, RefreshCw, Search, Sparkles, Terminal, XCircle, Zap, Globe, Plug } from 'lucide-react';
+import { BarChart3, CheckCircle2, ChevronDown, Cpu, KeyRound, Network, RefreshCw, Search, Sparkles, Terminal, XCircle, Zap, Globe, Plug } from 'lucide-react';
 import {
   type AiProvider,
   type CliTool,
@@ -22,6 +22,7 @@ const PROVIDER_CARDS: Array<{
   { id: 'gemini', title: 'Gemini API', subtitle: 'API key Google AI Studio', icon: <Sparkles size={18} /> },
   { id: 'openrouter', title: 'OpenRouter', subtitle: 'Banyak model, 1 API key', icon: <Globe size={18} /> },
   { id: 'openai_compatible', title: 'Custom', subtitle: 'Endpoint OpenAI-compatible', icon: <Plug size={18} /> },
+  { id: 'local', title: 'Tanpa AI', subtitle: 'Heatmap · hook · reaksi, offline', icon: <BarChart3 size={18} /> },
 ];
 
 export const ProviderPicker: React.FC<{

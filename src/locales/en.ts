@@ -43,6 +43,8 @@ export const en = {
 
     // AI Engine settings
     aiSettingsTitle: "AI Engine Settings",
+    localEngineDesc: "Picks clips without any AI model: audience retention (YouTube heatmap), strong openings such as questions, numbers and claims, laughter and reactions, plus the words in your focus prompt. Free, offline and instant.",
+    localEngineNote: "Titles are taken from the opening line and there are no AI captions or hashtags. Best on YouTube videos that have a heatmap.",
     apiKeyLabel: "Gemini API Key",
     apiKeyRequired: "Required",
     getFreeKey: "Get free key",
@@ -299,6 +301,8 @@ export const en = {
     },
     refreshPlayer: "Refresh player",
     downloadRawVideo: "Download full video",
+    downloadAudio: "Audio MP3",
+    downloadAudioHint: "Download only the audio of the full video as an MP3 file",
     downloadingRawVideo: "Downloading full video…",
     downloadRawClip: "Download clip",
     downloadingRawClip: "Slicing clip…",
@@ -620,6 +624,8 @@ export const en = {
     ratio169Sub: "Letterbox in 9:16",
     ratio169Landscape: "16:9 Landscape",
     ratio169LandscapeSub: "True 1920×1080",
+    extraRatios: "Also export as",
+    extraRatiosHint: "Every clip is rendered again in each chosen ratio (max 3), as separate files. Server render only.",
     marginBackdrop: "Margin Backdrop:",
     blackBars: "⬛ Pure Black Bars",
     blurredVideo: "Ambient Blurred Video",

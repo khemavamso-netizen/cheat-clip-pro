@@ -290,6 +290,36 @@ async def run_master_source_job(
         master_source_procs.pop(job_id, None)
 
 
+def mp3_extract_command(src: str, dst: str) -> List[str]:
+    """ffmpeg command that keeps only the audio of src as a high-quality VBR MP3."""
+    return ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src,
+            "-vn", "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "2", dst]
+
+
+async def _finish_raw_download(job_id: str, out_path: str, filename: str,
+                               download_title: Optional[str], audio_only: bool) -> None:
+    """Mark a full-video download ready; for audio-only requests convert the MP4 to MP3 first."""
+    dl_name = download_title or filename
+    ext = ".mp4"
+    if audio_only:
+        raw_download_jobs[job_id]["stage"] = "Converting to MP3..."
+        mp3_path = str(Path(out_path).with_suffix(".mp3"))
+        res = await asyncio.to_thread(subprocess.run, mp3_extract_command(out_path, mp3_path),
+                                      capture_output=True, text=True)
+        if res.returncode != 0 or not os.path.exists(mp3_path):
+            raise RuntimeError(f"MP3 conversion failed: {(res.stderr or '').strip()[-300:]}")
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        filename = Path(mp3_path).name
+        ext = ".mp3"
+    raw_download_jobs[job_id]["status"] = "ready"
+    raw_download_jobs[job_id]["progress_percent"] = 100.0
+    raw_download_jobs[job_id]["download_url"] = f"/api/download-rendered/{filename}?title={quote(dl_name)}"
+    raw_download_jobs[job_id]["filename"] = dl_name if dl_name.endswith(ext) else f"{dl_name}{ext}"
+
+
 async def run_raw_download_job(
     job_id: str,
     v_url: str,
@@ -297,7 +327,8 @@ async def run_raw_download_job(
     filename: str,
     download_title: Optional[str] = None,
     cookies_content: Optional[str] = None,
-    video_id: Optional[str] = None
+    video_id: Optional[str] = None,
+    audio_only: bool = False,
 ):
     def on_progress(p: dict):
         if job_id in raw_download_jobs:
@@ -321,11 +352,7 @@ async def run_raw_download_job(
             if master_video and Path(master_video).exists():
                 logger.info(f"Serving local master video {master_video} directly as full download {out_path}")
                 shutil.copy2(str(master_video), out_path)
-                raw_download_jobs[job_id]["status"] = "ready"
-                raw_download_jobs[job_id]["progress_percent"] = 100.0
-                dl_name = download_title or filename
-                raw_download_jobs[job_id]["download_url"] = f"/api/download-rendered/{filename}?title={quote(dl_name)}"
-                raw_download_jobs[job_id]["filename"] = f"{dl_name}.mp4" if not dl_name.endswith(".mp4") else dl_name
+                await _finish_raw_download(job_id, out_path, filename, download_title, audio_only)
                 return
 
         # Check if local video exists (e.g. Google Drive or Uploaded video)
@@ -363,11 +390,7 @@ async def run_raw_download_job(
         if local_src and os.path.exists(local_src):
             logger.info(f"Serving local/gdrive video {local_src} directly as full download {out_path}")
             shutil.copy2(local_src, out_path)
-            raw_download_jobs[job_id]["status"] = "ready"
-            raw_download_jobs[job_id]["progress_percent"] = 100.0
-            dl_name = download_title or filename
-            raw_download_jobs[job_id]["download_url"] = f"/api/download-rendered/{filename}?title={quote(dl_name)}"
-            raw_download_jobs[job_id]["filename"] = f"{dl_name}.mp4" if not dl_name.endswith(".mp4") else dl_name
+            await _finish_raw_download(job_id, out_path, filename, download_title, audio_only)
             return
 
         if raw_download_jobs[job_id].get("status") == "cancelled":
@@ -379,11 +402,7 @@ async def run_raw_download_job(
             logger.info(f"Raw download job {job_id} cancelled by user")
             return
 
-        raw_download_jobs[job_id]["status"] = "ready"
-        raw_download_jobs[job_id]["progress_percent"] = 100.0
-        dl_name = download_title or filename
-        raw_download_jobs[job_id]["download_url"] = f"/api/download-rendered/{filename}?title={quote(dl_name)}"
-        raw_download_jobs[job_id]["filename"] = f"{dl_name}.mp4" if not dl_name.endswith(".mp4") else dl_name
+        await _finish_raw_download(job_id, out_path, filename, download_title, audio_only)
     except Exception as e:
         if raw_download_jobs.get(job_id, {}).get("status") == "cancelled":
             return
